@@ -1,58 +1,203 @@
 # Match3D Reborn on macOS
 
-Research notes, December 2026. **Nothing here has been tested on a Mac.** Each claim is marked as
-*verified* (backed by a source listed at the end) or *expected* (our reasoning from the Linux work).
+December 2026. There is a Mac patcher, [`macos/m3dr-patcher-macos`](../macos/m3dr-patcher-macos),
+but it's a **test version**. Its first test, on an Apple Silicon Mac (A18 Pro), got the game
+running: it logs in and rooms load, but their lighting is darker than on Linux and the game
+stutters. This page explains what the patcher does and why, and the other ways to play on a Mac.
+Each claim is marked as *verified* (checked in the files named, or backed by a source listed at
+the end), *verified on Linux*, *tested on a Mac*, or *expected* (our reasoning).
 
 ## Summary
 
-The startup freeze is not limited to Wine 9 and newer. WineHQ bug 57162 (3DXChat, same anti-tamper)
-reports that the game fails on Wine 7.0, 7.0.2 and 7.22, hangs on 8.4 and 9.17, and works only on 8.3
-*(verified)*. The Wine source explains why. Wine has called TLS callbacks for DLLs loaded later with
-`LoadLibrary` for a long time. Commit `a30a5287` (first in Wine 8.1) inverted the check in
-`MODULE_InitDLL`, so 8.1, 8.2 and 8.3 skipped every DLL TLS callback. Commit `1833887` ("ntdll: Fix
-inverted TlsIndex check", first in Wine 8.4, bug 54539) restored them *(verified)*. **Only Wine 8.1–8.3
-can start the game without a patch.** Every packaged Wine for macOS uses a version outside that range,
-so all of them are expected to freeze.
+The game freezes at startup on almost every Wine. WineHQ bug 57162 (3DXChat, same anti-tamper)
+reports that the game fails on Wine 7.0, 7.0.2 and 7.22, hangs on 8.4 and 9.17, and works only on
+8.3 *(verified)*. The Wine source explains why. Commit `a30a5287` (first in Wine 8.1) inverted a
+check in `MODULE_InitDLL`, so Wine 8.1, 8.2 and 8.3 skipped every DLL TLS callback, the
+anti-tamper's included. Commit `1833887` (Wine 8.4, bug 54539) fixed that *(verified)*. Every
+packaged Wine for macOS is outside 8.1–8.3, so all of them freeze as shipped.
 
-| Route | Intel Mac | Apple Silicon | Wine base | Expected result |
-|---|---|---|---|---|
-| Boot Camp + Windows 10/11 | yes | no | none (real Windows) | Works. One 3DXChat user report; best option on Intel |
-| Parallels Desktop (Windows VM) | PD 26 only | PD 27, Windows 11 ARM | none | Expected to work. DX 11.1 virtual GPU. Untested |
-| VMware Fusion (Windows VM) | yes | yes, Windows 11 ARM | none | Expected to work. DX11. Untested |
-| CrossOver 26.x (current) | yes (last version for Intel) | yes | Wine 11.0 | Freezes (TLS callback) |
-| CrossOver 23.x | yes | yes | Wine 8.0.1 | Freezes (Wine 7.x–8.0 fail too) |
-| CrossOver 27 (due early 2027) | no | yes | not published | Freezes unless CodeWeavers changes the loader |
-| Whisky (archived 2025) | no | yes | CrossOver 22.1.1 (Wine 7.7) | Freezes |
-| Apple Game Porting Toolkit / D3DMetal | no | yes | CrossOver 22.1.1 (Wine 7.7) | Freezes |
-| Sikarugir (ex Kegworks / Wineskin) | yes | yes | engines: CX 19–24 (≤ Wine 9.0), Wine 10.0, 11.0 | Freezes with stock engines |
-| Gcenx WineHQ builds (wine-devel 11.23) | yes | yes (Rosetta 2) | Wine 11.x | Freezes as shipped. **Best Wine base for a patched ntdll.dll** |
-| Self-built Wine 8.3 for macOS | yes | yes (Rosetta 2) | Wine 8.3 | Expected to start the game. No binary exists; you must build it |
-| UTM / VirtualBox | no | no | none | No usable D3D11 acceleration |
+The Linux patch runs the game on Wine 11.23 with an `ntdll.dll` that skips only
+`GameAssembly.dll`'s TLS callbacks (`src/ntdll/`) *(verified on Linux, in game)*. The Mac patcher
+puts that same `ntdll.dll` into the WineHQ build of Wine 11.23 for macOS. It has the same 1,481
+exports and the same system call numbers as that build's own `ntdll.dll` *(verified)*, so it
+should fit. It does: with it, the game starts and runs under macOS and Rosetta 2 *(tested on a
+Mac)*.
 
-## Routes
+| Route | Intel Mac | Apple Silicon | Expected result |
+|---|---|---|---|
+| **Mac patcher** (Wine 11.23, patched `ntdll.dll`, DXVK-macOS) | yes | yes (Rosetta 2) | Runs *(tested on Apple Silicon)*. Lighting darker than on Linux, stutters, TV picture probably missing (see [Known limits](#known-limits)) |
+| Boot Camp + Windows 10/11 | yes | no | Works. One 3DXChat user report; the safest option on Intel |
+| Parallels Desktop (Windows VM) | PD 26 only | PD 27, Windows 11 ARM | Expected to work. DX 11.1 virtual GPU. Untested |
+| VMware Fusion (Windows VM) | yes | yes, Windows 11 ARM | Expected to work. DX11. Untested |
+| CrossOver 26.x (current) | yes (last version for Intel) | yes | Freezes (TLS callback) |
+| CrossOver 23.x | yes | yes | Freezes (Wine 7.x–8.0 fail too) |
+| CrossOver 27 (due early 2027) | no | yes | Freezes unless CodeWeavers changes the loader |
+| Whisky (archived 2025) | no | yes | Freezes (CrossOver 22.1.1, Wine 7.7) |
+| Apple Game Porting Toolkit / D3DMetal | no | yes | Freezes (CrossOver 22.1.1, Wine 7.7) |
+| Sikarugir (ex Kegworks / Wineskin) | yes | yes | Freezes with stock engines (≤ Wine 9.0, 10.0, 11.0) |
+| UTM / VirtualBox | no | no | No usable D3D11 acceleration |
+
+## The Mac patcher (test version)
+
+### Get it and run it
+
+You need macOS 10.15 or newer (11 or newer is better for MoltenVK), an Intel Mac or an Apple
+Silicon Mac with Rosetta 2, and an internet connection. Open Terminal, paste this line and press
+Enter:
+
+```bash
+curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
+```
+
+When the game's website opens, click **Download for Windows**; the patcher notices the download
+by itself. It downloads the newest patch from this repository's releases (patch 1.1.0 or newer:
+patch 1.0 has no files for Wine 11). At the end it offers to start the game; later, start it from
+the app **Match3D Reborn** in `~/Applications` (Launchpad and Spotlight find it) or with
+`bash m3dr-patcher-macos run`. [macos/README.md](../macos/README.md) is the guide: what to look at,
+and what to send back.
+
+### What it does
+
+1. Checks the macOS version and, on Apple Silicon, Rosetta 2. It offers to install Rosetta 2
+   (`softwareupdate --install-rosetta`, which asks for your password and agrees to Apple's
+   license for it).
+2. Checks for python3. macOS has none until Apple's Command Line Tools are installed (before
+   that, `/usr/bin/python3` only opens their installer), and that installer's window didn't open
+   on the test Mac *(tested on a Mac)*. So the patcher downloads a private Python 3.13
+   (python-build-standalone, 25 MB, checksum-pinned, arm64 or x86_64) into its own folder: no
+   installer, no password. It also takes Homebrew's, python.org's or Apple's python3, and offers
+   Apple's installer if the download fails.
+3. Finds the game: the ZIP in Downloads, or the folder Safari unpacked it into. If there's none,
+   it opens the website and checks Downloads every 2 seconds until the download is complete. It
+   unpacks the ZIP to `~/Games/Match3D-Reborn`.
+4. Downloads Gcenx's `wine-devel-11.23-macos-x64.tar.xz` (220 MB, checksum-pinned) and keeps only
+   `Wine Devel.app/Contents/Resources/wine`. That folder is self-contained (its libraries are
+   found relative to it), and a plain folder doesn't register itself as an app for `.exe` files.
+   The patch's `ntdll.dll` replaces the one in it, and GStreamer's `applemedia` and `vulkan`
+   plugins are moved aside: `applemedia` loads GStreamer's own, older MoltenVK, so the game ran
+   with two MoltenVK builds *(seen on a Mac)*. libav decodes video instead, as on Linux.
+5. Downloads DXVK-macOS 1.10.3 (checksum-pinned).
+6. Offers to install ffmpeg with Homebrew. TVs need it to play links; nothing else does.
+7. Creates the Wine prefix `~/Games/match3d-reborn-prefix`, copies `rebornmf.dll` and DXVK's
+   `d3d11.dll` and `d3d10core.dll` into it, imports the same registry settings as on Linux
+   (`m3dr_tool.py reg-file`, 64-bit view) and maps a drive letter to the game's folder.
+8. Writes a launcher script and the app, and runs the same checks as `m3dr-patcher check`.
+
+Commands: `install`, `run`, `check`, `update`, `renderer`, `uninstall`, `report` (see
+`bash m3dr-patcher-macos help`). It never changes the game folder, and it doesn't change a file
+in the prefix while the game runs: it checks the lock the prefix's wineserver holds in
+`/tmp/.wine-<uid>/server-<device>-<inode>/`, because macOS has no `/proc` to look for the game's
+processes.
+
+### What it writes where
+
+| What | Where |
+| --- | --- |
+| Wine 11.23 with the patched `ntdll.dll` | `~/Library/Application Support/m3dr-unix-patcher/wine-11.23-m3dr/` |
+| DXVK-macOS | `~/Library/Application Support/m3dr-unix-patcher/dxvk-macos-1.10.3-async/` |
+| Patch files, TV helper, settings (`config`), launcher | `~/Library/Application Support/m3dr-unix-patcher/` |
+| Logs (Wine's output, DXVK) | `~/Library/Application Support/m3dr-unix-patcher/logs/` |
+| Private Python (only if the Mac had no python3) | `~/Library/Application Support/m3dr-unix-patcher/python/` |
+| DXVK settings (rewritten on install and update) | `~/Library/Application Support/m3dr-unix-patcher/dxvk-macos.conf` |
+| Your own settings for the game | `~/Library/Application Support/m3dr-unix-patcher/extra-env`, one `NAME=value` per line; they override the launcher's |
+| Wine prefix | `~/Games/match3d-reborn-prefix/` by default |
+| App | `~/Applications/Match3D Reborn.app` |
+| Patch DLL log | `<prefix>/drive_c/users/<you>/AppData/Local/Temp/rebornmf.log` |
+| TV download helper log and cache | `~/.cache/match3d-reborn-tv/` |
+
+### How the game is started
+
+The launcher runs Wine on `Match3D Reborn.exe` with:
+
+- `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`: the patched `ntdll.dll` skips that DLL's TLS
+  callbacks. Without it the game freezes as on stock Wine.
+- `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` and `DOTNET_EnableWriteXorExecute=0`, as on Linux.
+- `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` pointing at the MoltenVK that comes with Wine, and
+  `MVK_CONFIG_RESUME_LOST_DEVICE=1`.
+- For DXVK: `DXVK_ASYNC=0`, `DXVK_CONFIG_FILE` pointing at `dxvk-macos.conf`, and MoltenVK
+  settings. See [Lighting](#lighting).
+- `PATH` with Homebrew's folders and `REBORN_TV_FFMPEG`, because apps started from the Dock don't
+  get Homebrew in `PATH`.
+- DLL overrides for the renderer. `bash m3dr-patcher-macos renderer NAME` switches it for the next
+  start:
+
+| Renderer | How the game draws | Overrides |
+| --- | --- | --- |
+| `dxvk` (default) | DXVK-macOS: Direct3D 11 on Vulkan, Vulkan on Metal (MoltenVK) | `d3d11,d3d10core=n,b` |
+| `wined3d` | Wine's own Direct3D on OpenGL. Doesn't work: the game stops with a graphics error (macOS has only OpenGL 4.1) *(tested on a Mac)* | `d3d11,d3d10core,dxgi=b` |
+| `wined3d-vulkan` | Wine's own Direct3D on Vulkan (MoltenVK) | the same, plus `WINE_D3D_CONFIG=renderer=vulkan` |
+
+With DXVK-macOS, `dxgi.dll` stays Wine's own. Its release notes say d3d9 and dxgi were removed
+"as they shouldn't be used on macOS". DXVK's `d3d11.dll` implements `IWineDXGISwapChainFactory`,
+the interface Wine's `dxgi.dll` uses to create swap chains for another `d3d11.dll` *(verified in
+the DLL)*.
+
+### Known limits
+
+- **The TV picture probably won't show** with DXVK-macOS. AVPro Video shares each frame through a
+  texture locked with `IDXGIKeyedMutex`, and `rebornmf.dll`'s picture bridge hooks that lock.
+  DXVK-macOS 1.10.3 doesn't implement `IDXGIKeyedMutex` (its `d3d11.dll` doesn't contain the
+  interface's ID) *(verified)*, so the bridge doesn't install. The sound and the TV download helper
+  aren't affected. A fix would be for the bridge to supply the keyed mutex itself.
+- **DXMT** (Direct3D 11 straight on Metal) **doesn't work with this Wine build.** Its
+  `winemetal.so` looks up `macdrv_functions`, `macdrv_view_create_metal_view` and other
+  `winemac.so` functions with `dlsym`, and Gcenx's `winemac.so` exports only
+  `__wine_unix_call_funcs` and `__wine_unix_call_wow64_funcs` *(verified)*. Sikarugir's Wine
+  engines may export them, but their Wine versions need their own `ntdll.dll` build.
+- **Lighting is darker than on Linux**, and the game **stutters** on the test Mac (A18 Pro).
+  See [Lighting](#lighting).
+- **The first start is slow**: Rosetta translates Wine, and DXVK compiles shaders.
+- **Seeking** needs no hook: Wine 11 seeks TV videos by itself *(verified on Linux)*.
+- **Rosetta 2**: Apple says macOS 27 is the last version with full Rosetta (see below).
+
+### Lighting
+
+On the first Mac test (Apple A18 Pro, Metal 4), rooms were almost black apart from a few lights,
+whatever the game's graphics settings. Characters and the interface were lit normally. Neither
+DXVK nor MoltenVK logged failed shaders or textures, and wined3d doesn't run the game at all
+*(tested on a Mac)*. These settings together brought back most of the lighting, so the launcher
+sets them *(tested on a Mac)*:
+
+| Setting | Where | What it does |
+| --- | --- | --- |
+| `d3d11.zeroInitWorkgroupMemory = True` | `dxvk-macos.conf` | clears compute shaders' shared memory, which Metal leaves as it was |
+| `d3d11.forceTgsmBarriers = True` | `dxvk-macos.conf` | synchronises every access to that memory |
+| `d3d11.relaxedBarriers = False` | `dxvk-macos.conf` | keeps all of DXVK's barriers (the default, stated) |
+| `d3d11.constantBufferRangeCheck = True` | `dxvk-macos.conf` | reads past a constant buffer's end return 0, as in Direct3D; Metal has no buffer robustness |
+| `d3d11.enableRtOutputNanFixup = True` | `dxvk-macos.conf` | invalid colour values (NaN) don't reach the image |
+| `MVK_CONFIG_USE_MTLHEAP=0` | launcher | no MTLHeaps, so Metal makes later work wait for earlier writes by itself |
+| `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1` | launcher | submits work in order |
+| `MVK_CONFIG_FAST_MATH_ENABLED=0` | launcher | precise shader maths |
+| `MVK_CONFIG_LOG_LEVEL=1` | launcher | errors only: descriptor-pool warnings came 800,000 times a session |
+| `DXVK_ASYNC=0` | launcher | with async on, objects are left out until their shaders are compiled |
+
+Which of them matter hasn't been narrowed down. Turning off Metal argument buffers
+(`MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0`) made it darker. The room is still darker than on
+Linux *(open)*. Together with Rosetta and three translation layers (DXVK, MoltenVK, Metal), the
+settings cost speed: the game stutters, more while new shaders compile. Lower graphics settings
+help; `DXVK_ASYNC=1` in `extra-env` stutters less but leaves objects out at first.
+
+## Other routes
 
 ### Boot Camp (Intel only)
 
-Real Windows on the Mac hardware, so the anti-tamper, the D3D11 shared textures and AVPro's WinRT
-video backend all behave as on a Windows PC. None of the Linux fixes are needed. Apple supports
-Windows 10 only. Windows 11 needs a TPM workaround, and Windows 10 is out of mainstream support.
-A CodeWeavers forum user ran 3DXChat on Windows 10 through Boot Camp "with no performance issues"
-and called it the best option *(verified, 3DXChat)*. Not available on Apple Silicon.
+Real Windows on the Mac, so none of the fixes are needed: the anti-tamper, the shared textures
+and AVPro's WinRT video backend behave as on a Windows PC. Apple supports Windows 10 only; Windows
+11 needs a TPM workaround, and Windows 10 is out of mainstream support. A CodeWeavers forum user
+ran 3DXChat on Windows 10 through Boot Camp "with no performance issues" *(verified, 3DXChat)*.
 
 ### Parallels Desktop / VMware Fusion (Windows VM)
 
-- **Apple Silicon:** Windows 11 ARM runs x64 programs through Microsoft's emulator. Parallels states
-  3D support "at the level of DirectX 11.1" and warns that some recent AAA games won't start
-  *(verified)*. Parallels Desktop 27 runs on Apple Silicon only. VMware Fusion advertises DirectX 11
-  for Windows 11 on Arm guests *(verified)*. The game needs DX11 with Shader Model 5.0
-  (3DXChat requirement), which is within those limits.
-- **Intel:** Parallels Desktop 26 (the last version for Intel) or VMware Fusion with Windows 10/11 x64.
-- Anti-tamper: this is the real Windows kernel, so `NtLockVirtualMemory` and the `Locked` bit work
-  *(expected)*. Nobody has reported 3DXChat or Match3D Reborn under x64 emulation on Windows ARM
-  *(not found)*. A CodeWeavers forum user reported serious slowness with VirtualBox *(verified,
-  3DXChat)*.
-- In-game TV: AVPro's WinRT backend should work as on Windows. Whether the virtual GPU driver
-  supports keyed-mutex shared textures is unknown *(open)*.
+- **Apple Silicon:** Windows 11 ARM runs x64 programs through Microsoft's emulator. Parallels
+  states 3D support "at the level of DirectX 11.1" and warns that some recent AAA games won't start
+  *(verified)*. Parallels Desktop 27 runs on Apple Silicon only. VMware Fusion advertises DirectX
+  11 for Windows 11 on Arm guests *(verified)*. The game needs DX11 with Shader Model 5.0
+  (3DXChat's requirement), which is within those limits.
+- **Intel:** Parallels Desktop 26 (the last version for Intel) or VMware Fusion with Windows 10/11
+  x64.
+- The anti-tamper sees the real Windows kernel, so it should behave *(expected)*. Nobody has
+  reported 3DXChat or Match3D Reborn under x64 emulation on Windows ARM *(not found)*. A
+  CodeWeavers forum user found VirtualBox very slow *(verified, 3DXChat)*.
 
 ### CrossOver (CodeWeavers, paid)
 
@@ -65,158 +210,109 @@ and called it the best option *(verified, 3DXChat)*. Not available on Apple Sili
 | 26.x (current, 26.3.0) | 11.0 | Intel + Apple Silicon; D3DMetal 3.0, DXMT 0.72 |
 | 27 (preview, release expected early 2027) | not published | Apple Silicon + macOS 14 or newer only, 64-bit bottles only, native ARM64 builds |
 
-None of these use Wine 8.1–8.3, so all are expected to freeze. CrossOver 23 (Wine 8.0.1) is no
-exception: Wine 8.0 has the same `TlsIndex != -1` check as 7.x, and bug 57162 shows 7.x failing.
-CodeWeavers lists 3DXChat as "Unrated" on Mac *(verified)*. CrossOver bundles its own hacks, so a
-CrossOver trial is cheap to try, but don't expect it to work.
+None of these use Wine 8.1–8.3, so all are expected to freeze. Wine 8.0 has the same check as 7.x,
+which bug 57162 shows failing. CodeWeavers lists 3DXChat as "Unrated" on Mac *(verified)*. A
+patched `ntdll.dll` would have to be built from CrossOver's own sources, and editing the signed app
+might trip Gatekeeper *(open)*.
 
-### Whisky (discontinued)
+### Whisky, Game Porting Toolkit, Sikarugir
 
-Archived on GitHub. The developer stopped work in April 2025. Built on CrossOver 22.1.1 (Wine 7.7)
-plus GPTK, Apple Silicon and macOS 14+ only *(verified)*. Wine 7.7 runs the TLS callback, so
-Whisky is expected to freeze. The archived Mythic Engine was a WhiskyWine derivative too.
+- **Whisky** is archived (April 2025). It used CrossOver 22.1.1 (Wine 7.7) plus GPTK, Apple
+  Silicon and macOS 14+ only *(verified)*. Expected to freeze.
+- **Apple's Game Porting Toolkit** is built from the CrossOver 22.1.1 sources (Wine 7.7), Gcenx's
+  binary releases too (3.0-3, March 2026) *(verified)*. D3DMetal is closed source and ships only
+  inside CrossOver, GPTK and Sikarugir. Expected to freeze.
+- **Sikarugir** (formerly Kegworks, successor of Wineskin) makes app wrappers. It requires macOS
+  14.6+ and Rosetta 2 on Apple Silicon, offers DXMT, DXVK and D3DMetal, and its engines are
+  CrossOver 19.0.2–24.0.7 (≤ Wine 9.0), Sikarugir 10.0 and 11.0 *(verified)*. All expected to
+  freeze as shipped. A wrapper is a plain folder, so it could hold a custom engine with a patched
+  `ntdll.dll`.
 
-### Apple Game Porting Toolkit (D3DMetal)
+### Wine builds for macOS
 
-Apple's Wine sources are the CrossOver 22.1.1 tarball (Wine 7.7). Gcenx's binary GPTK releases,
-including 3.0-3 from March 2026, still use that source *(verified)*. Requires Apple Silicon and
-macOS 14+. D3DMetal translates D3D11/D3D12 to Metal, 64-bit only. Expected to freeze. D3DMetal is
-closed source and only ships inside CrossOver, GPTK and Sikarugir, so it can't be combined with a
-self-built Wine 8.3.
-
-### Sikarugir (formerly Kegworks, successor of Wineskin)
-
-Wrapper maker by Gcenx and others. Requires macOS 14.6+, and Rosetta 2 on Apple Silicon. Graphics
-options: DXMT (default for D3D10/11), DXVK (toggle), and D3DMetal (toggle, Apple Silicon only).
-The current engine list is CX 19.0.2–24.0.7 (≤ Wine 9.0), Sikarugir 10.0 and 11.0. Older release
-assets add CX 23.7.1 (Wine 8.0.1), WhiskyWine and GPTK 1.1 *(verified)*. None of these are 8.1–8.3,
-so all are expected to freeze. A wrapper is a plain folder, though, so it is a good container for a
-custom engine or a patched `ntdll.dll` (see below).
-
-### Plain Wine builds (Gcenx / WineHQ, Homebrew)
-
-- Gcenx publishes the official WineHQ macOS builds (`wine-devel-11.23-macos-x64.tar.xz`, Dec 2026).
-  These are x86_64 and run under Rosetta 2 on Apple Silicon. The GitHub releases page now only
-  holds 11.x builds. No 8.x build is published there or on dl.winehq.org, which stops at 5.7
-  *(verified)*.
+- Gcenx publishes the official WineHQ macOS builds. They're x86_64 and run under Rosetta 2 on
+  Apple Silicon. The releases page holds only 11.x builds; no 8.x build is published there or on
+  dl.winehq.org, which stops at 5.7 *(verified)*.
+- The wine-devel build is upstream Wine plus one win32u Vulkan patch *(verified)*, so a
+  `ntdll.dll` built from upstream sources fits. It needs macOS 10.15 or newer and bundles MoltenVK,
+  the Vulkan loader, GStreamer (with the libav, isomp4, playback and applemedia plugins) and Wine
+  Mono *(verified in the 11.23 archive)*. Nothing else needs installing for videos. Its
+  `applemedia` plugin links GStreamer's own, older MoltenVK, so the game ended up with two
+  MoltenVK builds loaded; the patcher disables `applemedia` and `vulkan`, and libav decodes
+  instead *(seen on a Mac)*.
 - Homebrew disabled the `wine-stable`, `wine@devel` and `wine@staging` casks on 2026-09-01
-  because they fail the Gatekeeper check. Download the tarball by hand and clear the quarantine
-  attribute *(verified)*.
-- The wine-devel build is upstream Wine plus one win32u Vulkan patch (MacPorts overlay), built
-  with GStreamer and MoltenVK *(verified)*. This matters for swapping in a patched `ntdll.dll`.
-- **Self-built Wine 8.3:** you can build it with Gcenx's MacPorts overlay or by hand. Current Xcode
-  needs at least the "Fix macOS build errors with Xcode 16" backport (Wine MR 5871) *(verified
-  that the fix exists; expected that 8.3 needs it)*. Old Wine builds can also break on new macOS
-  point releases. One report has Wine 8.0.1 crashing after macOS 26.5 *(anecdotal)*.
+  because they fail the Gatekeeper check *(verified)*. Downloads made with `curl` aren't
+  quarantined; a browser download needs `xattr -dr com.apple.quarantine`.
+- **Self-built Wine 8.3** would start the game without a patched `ntdll.dll`. Current Xcode needs
+  at least the "Fix macOS build errors with Xcode 16" backport (Wine MR 5871) *(verified that the
+  fix exists; expected that 8.3 needs it)*. Not needed now that Wine 11.23 has a route.
 
 ### D3D11 options on macOS
 
 | Backend | Intel | Apple Silicon | Notes |
 |---|---|---|---|
-| DXVK-macOS 1.10.3 (Gcenx fork) + MoltenVK | yes | yes | Pinned at 1.10.3. Upstream DXVK 2.x (our 2.6.2) needs Vulkan features MoltenVK lacks (geometry shaders, transform feedback). Regressions with Wine ≥ 10.7 / MoltenVK 1.3 on some GPUs (bug 58265) |
-| DXMT (Metal) | experimental: AMD 5000/6000, UHD 630, Iris Plus | yes | Needs macOS 14+ and Wine 8+. Needs `winemac.so` symbols visible (patch or build flag). Intel support planned for removal after macOS 28 ships |
-| D3DMetal (Apple) | no | yes | Only inside CrossOver, GPTK and Sikarugir. Feature level 11.x is fine for Unity, but the Wine base freezes |
-| wined3d (OpenGL) | yes | yes | macOS stops at OpenGL 4.1, which is not enough for full feature level 11. Not recommended *(expected)* |
+| DXVK-macOS 1.10.3 (Gcenx fork) + MoltenVK | yes | yes | What the Mac patcher uses. Pinned at 1.10.3: DXVK 2.x needs Vulkan features MoltenVK lacks (geometry shaders, transform feedback). No `IDXGIKeyedMutex` (TV picture). Regressions with Wine ≥ 10.7 / MoltenVK 1.3 on some GPUs (bug 58265) |
+| DXMT (Metal) | experimental: AMD 5000/6000, UHD 630, Iris Plus | yes | Needs macOS 14+ and `winemac.so` functions that Gcenx's build doesn't export (see above) |
+| D3DMetal (Apple) | no | yes | Only inside CrossOver, GPTK and Sikarugir, whose Wine freezes |
+| wined3d (OpenGL) | no | no | macOS stops at OpenGL 4.1, below full feature level 11; the game stops with a graphics error *(tested on Apple Silicon)*. The patcher's `renderer wined3d` |
+| wined3d (Vulkan) | yes | yes | Through MoltenVK. The patcher's `renderer wined3d-vulkan` |
 | KosmicKrisp (Mesa Vulkan on Metal 4) | no | macOS 26+ | Vulkan 1.3/1.4 conformant. No reports of DXVK 2.x on it yet *(open)* |
-
-Unity's D3D11 renderer runs on feature level 11.0. The TV picture bridge in `rebornmf.dll` uses only
-standard D3D11/DXGI calls and only steps in when the backend can't create a real shared texture, so
-it should work on any of these backends *(expected)*. The TV seeking hook is the Wine-specific part:
-it hooks Wine 8.3's media engine and checks that engine's layout at startup. On another Wine version it
-switches itself off (seeking then stays whatever that Wine provides) until someone checks it there.
 
 ### Rosetta 2 and the Intel cutoff
 
-All Wine options above run x86_64 Wine through Rosetta 2 on Apple Silicon. CrossOver 27's ARM64
-build is the exception. Apple: "macOS 27: Final release to support Rosetta". After that, only "older,
-unmaintained gaming titles that rely on Intel-based frameworks" keep it *(verified)*. Whether x86_64
-Wine qualifies is unclear. macOS 26 Tahoe is the last macOS for Intel Macs. CrossOver 27 and
+All Wine options above run x86_64 Wine through Rosetta 2 on Apple Silicon; CrossOver 27's ARM64
+build is the exception. Apple: "macOS 27: Final release to support Rosetta". After that only "older,
+unmaintained gaming titles that rely on Intel-based frameworks" keep it *(verified)*. Whether
+x86_64 Wine qualifies is unclear. macOS 26 Tahoe is the last macOS for Intel Macs. CrossOver 27 and
 Parallels 27 have dropped Intel *(verified)*.
 
-## What carries over from the Linux setup
+## What carries over from Linux
 
-| Linux fix | Wine on macOS | Windows VM / Boot Camp |
+| Linux fix | Mac patcher | Windows VM / Boot Camp |
 |---|---|---|
-| Wine 8.3 base (TLS callbacks skipped) | must self-build 8.3, or patch `ntdll.dll` in a newer Wine | not needed |
-| `ncrypt.dll` (Wine 11.23 source, `ncrypt=n,b`) | carries over to 8.3 (PE DLL). Expected not to be needed on Wine 11.23, its source version | not needed |
-| `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, `DOTNET_EnableWriteXorExecute=0` | carry over | not needed |
-| Launcher reports Windows 8.1 | carries over (winecfg per-app) | not needed |
-| Game folder on a non-Z: drive letter | carries over (`dosdevices/m:` symlink) | not needed |
-| DXVK 2.6.2 | does not carry over. Use DXVK-macOS 1.10.3 or DXMT | not needed |
-| `rebornmf.dll` WinRT→MF switch for AVPro | carries over (in-memory patch, PE) | not needed (WinRT works) |
-| `rebornmf.dll` shared-texture bridge | carries over: standard D3D11/DXGI calls only (see above) | not needed |
-| MF→GStreamer playback, TV seeking hook | GStreamer: Gcenx builds link it; a self-built 8.3 must too. The seeking hook is tied to Wine 8.3's media engine (see above) | not needed |
-| ffmpeg/python HLS→MP4 helper | needs a macOS port (Homebrew `ffmpeg`, `python3`, macOS paths) | not needed |
+| Patched `ntdll.dll` (Wine 11.23 + `src/ntdll/`, `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`) | the same file in Gcenx's Wine 11.23 (same exports and system call numbers) | not needed |
+| `ncrypt.dll` (only for Wine 8.3) | not needed: Wine 11.23 has what it added *(verified on Linux)* | not needed |
+| `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, `DOTNET_EnableWriteXorExecute=0` | set by the launcher | not needed |
+| Launcher reports Windows 8.1 | the same registry setting | not needed |
+| Game folder on a drive letter other than Z: | the same `dosdevices` link | not needed |
+| DXVK 2.6.2 | DXVK-macOS 1.10.3 instead | not needed |
+| `rebornmf.dll` WinRT→MF switch for AVPro, WASD fixes | the same DLL (in-memory patches, Windows code) | not needed |
+| `rebornmf.dll` picture bridge | doesn't install with DXVK-macOS (no keyed mutex) | not needed |
+| MediaFoundation playback through GStreamer | GStreamer comes with Gcenx's Wine | not needed |
+| ffmpeg/python TV download helper | the same script, with Homebrew's ffmpeg and the patcher's private Python (or another python3) | not needed |
 
-## Recommended steps
+## Doing it by hand
 
-### Intel Mac
+What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx archive):
 
-1. **Boot Camp (most likely to work).** Run Boot Camp Assistant, install Windows 10 (Apple's
-   supported version) or Windows 11 with a TPM workaround, install the Boot Camp drivers, then
-   install the launcher from match3d.top as on any Windows PC.
-2. **Windows VM, if you can't dual-boot.** Parallels Desktop 26 or VMware Fusion with Windows 11
-   x64. Turn on 3D acceleration, give the VM 8 GB RAM, install the launcher. Expected to work,
-   untested. Expect lower GPU performance than Boot Camp.
-3. **Wine (experimental, unverified).** Use the patched-ntdll recipe below with DXVK-macOS 1.10.3.
-   DXMT is an alternative on Radeon Pro 5000/6000 GPUs.
+1. Apple Silicon: `softwareupdate --install-rosetta --agree-to-license`.
+2. Unpack `wine-devel-11.23-macos-x64.tar.xz` and use `Wine Devel.app/Contents/Resources/wine`.
+   Replace `lib/wine/x86_64-windows/ntdll.dll` in it with the patch's `dlls/ntdll.dll`. The Wine
+   versions must match exactly; use wine-devel, not wine-staging, which changes `ntdll`.
+3. Create the prefix with Wine Mono and Gecko off:
+   `WINEPREFIX=~/m3dr WINEDLLOVERRIDES="mscoree,mshtml=" wine wineboot -u`. Link the folder that
+   holds the game as a drive: `ln -s ~/Games "$WINEPREFIX/dosdevices/m:"`.
+4. Copy DXVK-macOS's `x64/d3d11.dll` and `x64/d3d10core.dll` into the prefix's `system32`.
+5. Copy the patch's `rebornmf.dll` into `system32`. Write the registry file with
+   `python3 tools/m3dr_tool.py reg-file --out FILE --helper 'Z:\path\to\python3 "/path/to/reborn_tv_helper.py"'`
+   and import it with `wine reg import FILE /reg:64`.
+6. Start the game from its folder with `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll
+   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_EnableWriteXorExecute=0
+   WINEDLLOVERRIDES="d3d11,d3d10core=n,b"`, and `VK_ICD_FILENAMES` set to Wine's
+   `share/vulkan/icd.d/MoltenVK_icd.json`. Don't disable `mscoree` for the game: the launcher dies
+   with `0xe0434352` without it *(verified on Linux)*.
 
-### Apple Silicon Mac
+## Open questions
 
-1. **Parallels Desktop 27 + Windows 11 ARM (most likely to work).** Create the VM from Parallels'
-   built-in Windows 11 download and keep 3D acceleration on. Install the x64 launcher; Windows
-   emulates it. Untested, but no Wine-specific problem applies. VMware Fusion (free for personal
-   use) is the fallback.
-2. **Wine (experimental, unverified).** The patched-ntdll recipe below, under Rosetta 2, with
-   DXVK-macOS or DXMT for D3D11. CrossOver, Whisky, GPTK and stock Sikarugir engines are expected
-   to freeze. Don't spend money on CrossOver for this game until the TLS problem is solved.
-
-### Wine recipe (both architectures; needs a file the project does not ship yet)
-
-1. **Build a patched `ntdll.dll`.** Use the same Wine 11.23 source tree we already use for
-   `ncrypt.dll`. In `MODULE_InitDLL` (`dlls/ntdll/loader.c`), skip `call_tls_callbacks()` for
-   `GameAssembly.dll` only. Optionally gate it on an env var such as
-   `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`. This copies what 8.1–8.3 did for every DLL.
-   **Test on Linux first.** If Wine 11.23 plus this one change runs the game there, the Mac route
-   is viable.
-2. Apple Silicon only: `softwareupdate --install-rosetta --agree-to-license`.
-3. Download `wine-devel-11.23-macos-x64.tar.xz` from Gcenx/macOS_Wine_builds and install the
-   GStreamer runtime from gstreamer.freedesktop.org. Move `Wine Devel.app` to `/Applications`, then run
-   `xattr -dr com.apple.quarantine "/Applications/Wine Devel.app"`.
-4. Replace `ntdll.dll` under `Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-windows/`
-   (check the path in your copy) with the patched build. The Wine versions must match exactly.
-   Use wine-devel, not wine-staging, which patches ntdll.
-5. `export WINEPREFIX=~/m3dr; wineboot -u`. Link the game folder as a drive:
-   `ln -s ~/Games/Match3D-Reborn "$WINEPREFIX/dosdevices/m:"`.
-6. D3D11: copy DXVK-macOS 1.10.3 `x64/*.dll` to `system32`, set `d3d11,d3d10core` to native (both
-   are required).
-7. In winecfg, set the launcher exe to Windows 8.1. Then run from `M:` with
-   `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_EnableWriteXorExecute=0`.
-   Wine 11.23 has the EC `NCryptImportKey`, so our `ncrypt.dll` should not be needed.
-8. Copy `rebornmf.dll` and the TV helper over only after the game itself starts.
-
-Fallback if Wine 11 has other problems: build Wine 8.3 on macOS (x86_64, with GStreamer and the
-Xcode 16 fix) and use the Linux file set unchanged, except DXVK.
-
-## Open questions / untested
-
-- Does Match3D Reborn's anti-tamper match 3DXChat's in every respect? Bug 57162 fits our Linux
-  diagnosis (critical-section timeout, TLS callback), but nobody has tested it on a Mac.
-- Quick Linux check of the version window: Wine 8.0 (or Proton 8.0) and 8.4 should both freeze;
-  8.1, 8.2 and 8.3 should work.
-- Does Wine 11.x run the game once the TLS callback is skipped? Untested anywhere.
-- Does the anti-tamper's image remap work under Rosetta 2? On Windows ARM x64 emulation?
-- CrossOver 26 with a patched `ntdll.dll` built from CrossOver 26 sources would add D3DMetal and DXMT.
-  Unknown: whether CrossOver's own patches change `loader.c`, and whether editing the signed app
-  bundle trips Gatekeeper.
-- Does Gcenx's wine-devel build expose the `winemac.so` symbols DXMT needs?
-- An in-process fix that removes the Wine dependency: hook `NtQueryVirtualMemory` from
-  `rebornmf.dll` to report `Locked` for ranges passed to `NtLockVirtualMemory`. Only works if the
-  anti-tamper calls ntdll exports rather than raw syscalls, and if our DLL loads before
-  `GameAssembly.dll`.
+- Does the game start on a Mac with the patched `ntdll.dll`? Does the anti-tamper's image remap
+  work under Rosetta 2? (The Mac patcher's test answers both.)
+- Does DXVK-macOS on MoltenVK draw the game correctly, and fast enough on Intel GPUs?
+- TV picture on DXVK-macOS: can the picture bridge supply `IDXGIKeyedMutex` itself?
+- Does Match3D Reborn's anti-tamper match 3DXChat's in every respect? Bug 57162 fits the Linux
+  diagnosis, but nobody has tested Reborn on a Mac.
 - Parallels/VMware: do keyed-mutex shared textures (AVPro TV) work on their virtual GPU drivers?
-- 3DXChat official Mac support: none found. The FAQ on 3dxchat.com says "macOS, Android and iOS
-  are not supported". The 3dxforum "Big Sur" thread linked from CodeWeavers could not be read.
+  Does the anti-tamper run under x64 emulation on Windows ARM?
+- 3DXChat has no official Mac support: its FAQ says macOS isn't supported.
 
 ## Sources
 
@@ -225,6 +321,12 @@ Xcode 16 fix) and use the Linux file set unchanged, except DXVK.
 - Wine commit a30a5287 (in 8.1): https://github.com/wine-mirror/wine/commit/a30a5287f06ccf56a1d7184e8c22ea9e79e9efaf
 - Wine commit 1833887 (in 8.4): https://github.com/wine-mirror/wine/commit/1833887428f7539681ebbc1c893a4ec85cc1ea88
 - `loader.c` at wine-7.7 / 8.0 / 8.1 / 8.3 / 8.4 / 9.0 tags: https://github.com/wine-mirror/wine/blob/wine-8.3/dlls/ntdll/loader.c
+- Gcenx WineHQ macOS builds (wine-devel 11.23): https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23
+- Gcenx MacPorts overlay (wine-devel Portfile): https://github.com/Gcenx/macports-wine
+- DXVK-macOS 1.10.3 repack (d3d9 and dxgi removed): https://github.com/Gcenx/DXVK-macOS/releases/tag/v1.10.3-20230507-repack
+- DXMT requirements: https://github.com/3Shain/dxmt/wiki/Device-System-Runtime-Specifications
+- DXMT install guide: https://github.com/3Shain/dxmt/wiki/DXMT-Installation-Guide-for-Geeks
+- WineHQ bug 58265, DXVK-macOS on Wine ≥ 10.7: https://bugs.winehq.org/show_bug.cgi?id=58265
 - CrossOver versions and Wine bases: https://en.wikipedia.org/wiki/CrossOver_(software)
 - CrossOver 26 (Wine 11.0, D3DMetal 3.0, DXMT 0.72): https://phoronix.com/news/crossover-26
 - CrossOver 27 plans: https://www.codeweavers.com/blog/mjohnson/2026/6/11/whats-in-and-whats-out-for-crossover-27
@@ -237,21 +339,15 @@ Xcode 16 fix) and use the Linux file set unchanged, except DXVK.
 - Gcenx GPTK binary releases: https://github.com/Gcenx/game-porting-toolkit/releases
 - Sikarugir: https://github.com/Sikarugir-App/Sikarugir
 - Sikarugir engines: https://github.com/Sikarugir-App/Engines
-- Gcenx WineHQ macOS builds: https://github.com/Gcenx/macOS_Wine_builds
-- Gcenx MacPorts overlay (wine-devel Portfile): https://github.com/Gcenx/macports-wine
 - Homebrew wine-stable cask (disabled): https://formulae.brew.sh/cask/wine-stable
 - WineHQ bug 58946, Homebrew casks disabled: https://bugs.winehq.org/show_bug.cgi?id=58946
 - MacPorts Xcode 16 build fix (MR 5871): https://github.com/macports/macports-ports/commit/d2b0ec2f4f49
 - WineHQ macOS package pool (ends at 5.7): https://dl.winehq.org/wine-builds/macosx/pool/
-- DXMT requirements: https://github.com/3Shain/dxmt/wiki/Device-System-Runtime-Specifications
-- DXMT install guide: https://github.com/3Shain/dxmt/wiki/DXMT-Installation-Guide-for-Geeks
-- DXVK-macOS: https://github.com/Gcenx/DXVK-macOS
-- WineHQ bug 58265, DXVK-macOS on Wine ≥ 10.7: https://bugs.winehq.org/show_bug.cgi?id=58265
 - KosmicKrisp: https://docs.mesa3d.org/drivers/kosmickrisp.html
+- python-build-standalone 20261201 (the Mac patcher's private Python): https://github.com/astral-sh/python-build-standalone/releases/tag/20261201
 - Apple Rosetta notice: https://developer.apple.com/news/?id=w5ngl9k2
 - Parallels limitations on Apple Silicon (DirectX 11.1): https://kb.parallels.com/en/129497
 - Parallels Desktop 27 drops Intel: https://kb.parallels.com/en/131175
 - VMware Fusion DX11 on Windows 11 Arm: https://blogs.vmware.com/teamfusion/?p=3072
 - Apple Boot Camp (Windows 10): https://support.apple.com/102622
 - 3DXChat FAQ (macOS not supported) and requirements: https://www.3dxchat.com/ , https://3dxchat.com/support/
-- Wine 8.0.1 on macOS 26.5 report (anecdotal): https://www.mql5.com/en/forum/509934

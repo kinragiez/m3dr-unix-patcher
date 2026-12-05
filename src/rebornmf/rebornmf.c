@@ -36,9 +36,16 @@
 #include "rebornmf.h"
 
 #define HELPER_PORT 47851
+/* How long to wait for the helper to prepare a video: longer than its own
+   30-minute limit per download (JOB_TIMEOUT_S in tv/reborn_tv_helper.py). */
+#define HELPER_WAIT_MS (35 * 60 * 1000)
 
 /* {5b1f2c3e-8d4a-4e6b-9c71-2a6f0e3d8b41} */
 DEFINE_GUID(CLSID_RebornHttpSchemeHandler, 0x5b1f2c3e, 0x8d4a, 0x4e6b, 0x9c, 0x71, 0x2a, 0x6f, 0x0e, 0x3d, 0x8b, 0x41);
+/* {268a16b7-6ca9-45d5-8890-0eb164de5562}: the http:/https: CLSID from now on. MF tries a
+   scheme's handlers in name order, and Wine 9+ registers its own http handler
+   {44cb442b-...}, which can't play HLS; this one sorts before it. */
+DEFINE_GUID(CLSID_RebornHttpSchemeHandler2, 0x268a16b7, 0x6ca9, 0x45d5, 0x88, 0x90, 0x0e, 0xb1, 0x64, 0xde, 0x55, 0x62);
 DEFINE_GUID(IID_IMFSchemeHandler_, 0x6d4c7b74, 0x52a0, 0x4bb7, 0xb0, 0xdb, 0x55, 0xf2, 0x9f, 0x47, 0xa6, 0x68);
 /* {1c6f0a8e-3b52-4d7e-a9f4-7e2d5c1b6a93}: registered first under file: */
 DEFINE_GUID(CLSID_RebornFileSchemeHook, 0x1c6f0a8e, 0x3b52, 0x4d7e, 0xa9, 0xf4, 0x7e, 0x2d, 0x5c, 0x1b, 0x6a, 0x93);
@@ -154,7 +161,7 @@ static HRESULT prepare(const WCHAR *url, WCHAR *path, DWORD path_len)
 {
     WCHAR *query = encode_query(url);
     HINTERNET session = NULL, conn = NULL, req = NULL;
-    DWORD status = 0, size = sizeof(status), got, total = 0;
+    DWORD status = 0, size = sizeof(status), got, total = 0, wait_ms = HELPER_WAIT_MS;
     char body[4096];
     HRESULT hr = MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
     int attempt;
@@ -170,8 +177,12 @@ static HRESULT prepare(const WCHAR *url, WCHAR *path, DWORD path_len)
         req = WinHttpOpenRequest(conn, L"GET", query, NULL, WINHTTP_NO_REFERER,
                                  WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
         if (!req) goto done;
-        /* Downloading a long video can take minutes. */
-        WinHttpSetTimeouts(req, 5000, 5000, 30000, 35 * 60 * 1000);
+        /* Downloading a long video can take minutes, and the helper answers
+           only when the file is ready. WinHttpSetTimeouts doesn't cover the
+           wait for the reply's headers: that is its own option, which Wine
+           11 otherwise limits to 21 s. */
+        WinHttpSetTimeouts(req, 5000, 5000, 30000, HELPER_WAIT_MS);
+        WinHttpSetOption(req, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &wait_ms, sizeof(wait_ms));
         if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
             break;
         WinHttpCloseHandle(req);
@@ -584,7 +595,7 @@ static IClassFactory file_factory = { (IClassFactoryVtbl *)&file_cf_vtbl };
 HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
 {
     maybe_start_patch();
-    if (IsEqualCLSID(clsid, &CLSID_RebornHttpSchemeHandler))
+    if (IsEqualCLSID(clsid, &CLSID_RebornHttpSchemeHandler) || IsEqualCLSID(clsid, &CLSID_RebornHttpSchemeHandler2))
         return cf_QueryInterface(&factory, riid, out);
     if (IsEqualCLSID(clsid, &CLSID_RebornFileSchemeHook))
         return cf_QueryInterface(&file_factory, riid, out);

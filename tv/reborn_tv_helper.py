@@ -20,6 +20,7 @@ import http.server
 import os
 import re
 import socketserver
+import ssl
 import subprocess
 import sys
 import threading
@@ -51,8 +52,23 @@ def redact(url):
     return re.sub(r"/[0-9a-fA-F]{24,}", "/<id>", url)
 
 
+# macOS's own CA bundle. python.org's Python for macOS has no CA certificates
+# until its "Install Certificates" step runs, so https fetches would fail.
+MACOS_CA = "/etc/ssl/cert.pem"
+
+
+def ssl_context():
+    ctx = ssl.create_default_context()
+    if sys.platform == "darwin" and os.path.exists(MACOS_CA):
+        ctx.load_verify_locations(MACOS_CA)
+    return ctx
+
+
+SSL_CONTEXT = ssl_context()
+
+
 def fetch_text(url):
-    with urllib.request.urlopen(url, timeout=30) as r:
+    with urllib.request.urlopen(url, timeout=30, context=SSL_CONTEXT) as r:
         return r.read(2_000_000).decode("utf-8", "replace")
 
 

@@ -4,36 +4,60 @@ Notes for Claude Code (and people) working on this repository.
 
 ## What this is
 
-`m3dr-patcher` installs the Windows game Match3D Reborn into Lutris on Linux, with Wine 8.3 and
-a patch (two DLLs, registry settings, a TV download helper). [README.md](README.md) is the user
-guide; [docs/how-it-works.md](docs/how-it-works.md) explains every fix. Read that first before
-changing a fix.
+`m3dr-patcher` installs the Windows game Match3D Reborn into Lutris on Linux, with Wine 11.23 and
+a patch (a patched `ntdll.dll` for the runner, `rebornmf.dll` and registry settings for the prefix,
+a TV download helper). Patch 1.0 used Wine 8.3 instead; entries on it can stay there, with
+`ncrypt.dll`. `macos/m3dr-patcher-macos` does the same on a Mac without Lutris (test version: runs on
+Apple Silicon, with darker lighting). [README.md](README.md) is the user guide;
+[docs/how-it-works.md](docs/how-it-works.md) explains every fix. Read that first before changing a
+fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
 
 ## Layout
 
 - `m3dr-patcher`: the patcher, bash. Runs with `set -uo pipefail`.
-- `tools/m3dr_tool.py`: its helper (Python standard library only). Subcommands: `lutris-paths`,
-  `lutris-find`, `lutris-add`, `lutris-remove`, `lutris-check`, `runtime`, `reg-file`,
-  `log-summary`, `vercmp`. Run `python3 tools/m3dr_tool.py -h`.
-- `tools/build.sh`: builds `ncrypt.dll` and `rebornmf.dll` with MinGW and packs
-  `dist/m3dr-linux-patch.tar.gz` (what the patcher downloads from the latest release).
-- `manifest.json`: Wine 8.3 and DXVK URLs with SHA-256, and `tested_runtime`, the game builds the
-  patch was tested with.
+- `tools/m3dr_tool.py`: its helper (Python standard library; PyYAML if present). Subcommands:
+  `lutris-paths`, `lutris-find`, `lutris-add`, `lutris-remove`, `lutris-check`, `lutris-set`
+  (updates an existing entry's config), `runtime`, `reg-file`, `tv-handlers` (reads the prefix's
+  registry), `log-summary`, `vercmp`. Run `python3 tools/m3dr_tool.py -h`.
+- `tools/build.sh`: builds `ntdll.dll` from the Wine source (downloaded into `cache/`, which is
+  git-ignored), `rebornmf.dll` and `ncrypt.dll` with MinGW, and packs
+  `dist/m3dr-linux-patch.tar.gz` (what the patcher downloads from the latest release). The packed
+  `manifest.json` gains the built `ntdll.dll`'s SHA-256, which the patcher checks. `dist/` also
+  gets both patcher scripts: everything in it becomes a release asset, and the install commands
+  in the README download `releases/latest/download/m3dr-patcher` and `m3dr-patcher-macos`.
+- `.github/release-notes.md`: the text of a release that CI creates (the one-line installs).
+- `manifest.json`: the Wine runner, the Wine source for `ntdll.dll` and DXVK, with SHA-256, and
+  `tested_runtime`, the game builds the patch was tested with.
 - `src/rebornmf/`: `rebornmf.c` (scheme handlers, TV backend switch, http via the helper),
   `d3dbridge.c` (shared-texture bridge, media engine hooks and seeking), `wasd.c` (WASD fixes).
   `tests/` holds small Windows programs that exercise the DLL under Wine.
-- `src/ncrypt/`: Wine 11.23's `dlls/ncrypt/main.c`, unmodified, plus build shims. LGPL; don't
-  change `main.c`.
+- `src/ntdll/`: `skip-tls-callbacks.diff`, the change to Wine's `dlls/ntdll/loader.c` that skips
+  the TLS callbacks of the DLLs in `WINE_SKIP_TLS_CALLBACKS`. LGPL.
+- `src/ncrypt/`: Wine 11.23's `dlls/ncrypt/main.c`, unmodified, plus build shims. Only for entries
+  on Wine 8.3. LGPL; don't change `main.c`.
 - `tv/reborn_tv_helper.py`: localhost helper that downloads a TV URL with ffmpeg and remuxes it
   to MP4.
+- `macos/m3dr-patcher-macos`: the Mac patcher. It uses the same patch, Gcenx's Wine 11.23 for macOS
+  and DXVK-macOS, and writes its own prefix, launcher and app instead of a Lutris entry.
+  `macos/README.md` is its testing guide. It must run on macOS's bash 3.2 with BSD tools: no
+  `${x,,}`, `mapfile`, `declare -A`, `readlink -f` or `sha256sum` (use `shasum -a 256`); expand
+  arrays that may be empty as `${a[@]+"${a[@]}"}`; no heredoc inside `$(...)`; Python snippets must
+  run on Python 3.8.
 
 ## Build and test
 
 ```bash
 sh tools/build.sh
 bash -n m3dr-patcher
+bash -n macos/m3dr-patcher-macos
 python3 -m py_compile tools/m3dr_tool.py tv/reborn_tv_helper.py
 ```
+
+The build needs MinGW-w64 12+, python3, and for `ntdll.dll` gcc, make, bison, flex, patch and
+curl. The first build downloads and configures Wine (about a minute); later builds reuse
+`cache/wine/` while the source and the diff stay the same. `ntdll.dll`'s bytes depend on the MinGW
+version, so a CI build differs from a local one; the patch's manifest always carries the checksum
+of the DLL it contains.
 
 `check` only reads, so it's safe against a real install:
 
@@ -51,6 +75,10 @@ export XDG_DATA_HOME=$T/data XDG_CONFIG_HOME=$T/config XDG_CACHE_HOME=$T/cache M
 ./m3dr-patcher install --yes --game-dir GAME --prefix $T/prefix --patch-dir build/m3dr-linux-patch
 ```
 
+`--wine-tarball FILE` saves downloading the runner each time. A Wine 11.23 runner is about 1 GB
+and a prefix about 400 MB, so with a small `/tmp`, share one runner folder between test setups
+(symlink it into `$T/data/lutris/runners/wine/`).
+
 Gotchas in the isolated setup:
 
 - If Lutris is open, `lutris --list-games` is answered by the running instance, which reads the
@@ -59,10 +87,27 @@ Gotchas in the isolated setup:
   set while Lutris is closed, or create the `games` table yourself.
 - To check that Lutris reads a written config, load it with Lutris's own code:
   `from lutris.config import LutrisConfig`.
+- `update` asks how to move a Wine 8.3 entry (`choose`), and `check` without `--yes` may run
+  `update` by itself. Use `--yes` for unattended runs, or a pseudo-terminal
+  (`script -qec "./m3dr-patcher update ..." /dev/null`) to answer the questions.
+- `update` and `install` wait for Lutris to close before they change an entry's config. With the
+  real Lutris open, put a fake `pgrep` that exits 1 first in `PATH`.
 
 The DLL fixes can only be fully tested in the game: start it from Lutris, then read
-`<prefix>/drive_c/users/$USER/Temp/rebornmf.log` or run `./m3dr-patcher check`, which summarises
+`<prefix>/drive_c/users/$USER/AppData/Local/Temp/rebornmf.log` (Wine 8.3:
+`<prefix>/drive_c/users/$USER/Temp/rebornmf.log`) or run `./m3dr-patcher check`, which summarises
 that log.
+
+The Mac patcher has a Linux test mode: `M3DR_TEST_LINUX=1` skips the macOS checks and
+`--wine-dir` takes a Linux Wine 11.23 instead of downloading the Mac build. Use a scratch `HOME`:
+
+```bash
+M3DR_TEST_LINUX=1 HOME=/path/to/scratch bash macos/m3dr-patcher-macos install --yes \
+  --patch-dir build/m3dr-linux-patch --game-dir GAME --wine-dir /path/to/wine-11.23
+```
+
+That tests the prefix, patch and launcher steps, not macOS itself: Gatekeeper, Rosetta, MoltenVK
+and bash 3.2 only show up on a Mac.
 
 ## Keep these in sync
 
@@ -72,9 +117,12 @@ that log.
 | WASD host-check bytes in `wasd.c` (`host_patches[]`) | `HOST_CHECKS` in `tools/m3dr_tool.py` |
 | The videoApi byte pattern in `rebornmf.c` (`find_sites`) | `TV_SITE` in `tools/m3dr_tool.py` |
 | A log message in the DLL | the parser in `log_summary` in `tools/m3dr_tool.py` |
-| The CLSIDs in `rebornmf.c` | `HTTP_CLSID` / `FILE_CLSID` in `tools/m3dr_tool.py` |
-| Wine or DXVK version | `manifest.json` (URL and SHA-256), and the docs that name the version |
-| Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that) |
+| The CLSIDs in `rebornmf.c` | `HTTP_CLSID` / `FILE_CLSID` in `tools/m3dr_tool.py`; a replaced CLSID goes into `OLD_HTTP_CLSIDS` so installs and uninstalls remove it |
+| Wine version | `manifest.json`: `wine` (URL and SHA-256) and `ntdll` (`wine_version`, source URL and SHA-256); check that `src/ntdll/skip-tls-callbacks.diff` still applies; the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
+| DXVK version | `manifest.json` (URL and SHA-256), and the docs that name the version. DXVK-macOS (`MAC_DXVK_*` in `macos/m3dr-patcher-macos`) is a separate build with its own version |
+| The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
+| The Mac's private Python (`MAC_PY_*` in `macos/m3dr-patcher-macos`) | both archives' SHA-256 from the python-build-standalone release's `SHA256SUMS`, the version in `docs/macos.md` (sources) |
+| Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes |
 
 ## When a game update breaks a fix
 
@@ -102,7 +150,12 @@ that log.
 - Every memory patch checks the exact bytes first and does nothing if they don't match. Keep it
   that way.
 - Replace files in a prefix only while nothing runs in it (`wait_prefix_free`), and replace them
-  by renaming (`install_file`), never by writing over a loaded DLL.
+  by renaming (`install_file`), never by writing over a loaded DLL. The runner's `ntdll.dll` is
+  replaced by renaming too.
+- The Lutris entry must never disable `mscoree`: the launcher dies without it on Wine 11.23. The
+  patcher disables it only for its own `wineboot` and `reg` runs (`wine_in`).
+- Registry: import `.reg` files with `/reg:64`. Wine 8.3's `wine` runs the 32-bit `reg.exe`, which
+  otherwise writes to the 32-bit view, where the 64-bit game doesn't look (patch 1.0's bug).
 - Bash: with `pipefail`, `cmd | grep -q` can fail when `grep` exits early. Use `grep >/dev/null`,
   `[[ ... ]]` or a temp file. Snippets in `python3 -c '...'` can't contain an apostrophe.
 - User-facing messages: plain language, say what to do next.

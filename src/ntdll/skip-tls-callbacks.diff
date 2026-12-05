@@ -1,0 +1,75 @@
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -88,6 +88,7 @@
+ static const WCHAR system_path[] = L"C:\\windows\\system32;C:\\windows\\system;C:\\windows";
+ 
+ static BOOL is_prefix_bootstrap;  /* are we bootstrapping the prefix? */
++static WCHAR skip_tls_modules[256];  /* WINE_SKIP_TLS_CALLBACKS: DLL names whose TLS callbacks are not called */
+ static BOOL imports_fixup_done = FALSE;  /* set once the imports have been fixed up, before attaching them */
+ static BOOL process_detaching = FALSE;  /* set on process detach to avoid deadlocks with thread detach */
+ static int free_lib_count;   /* recursion depth of LdrUnloadDll calls */
+@@ -1667,6 +1668,31 @@
+ }
+ 
+ /*************************************************************************
++ *              skip_tls_callbacks
++ *
++ * Whether the TLS callbacks of a DLL must not be called. WINE_SKIP_TLS_CALLBACKS
++ * holds a list of DLL base names (separated by ',', ';' or spaces). Wine 8.1-8.3
++ * called no TLS callbacks of DLLs; some anti-tamper callbacks only work that way.
++ */
++static BOOL skip_tls_callbacks( const WINE_MODREF *wm )
++{
++    const WCHAR *p = skip_tls_modules, *end;
++    ULONG len;
++
++    while (*p)
++    {
++        while (*p == ',' || *p == ';' || *p == ' ') p++;
++        for (end = p; *end && *end != ',' && *end != ';' && *end != ' '; end++) ;
++        len = end - p;
++        if (len && !RtlCompareUnicodeStrings( p, len, wm->ldr.BaseDllName.Buffer,
++                                              wm->ldr.BaseDllName.Length / sizeof(WCHAR), TRUE ))
++            return TRUE;
++        p = end;
++    }
++    return FALSE;
++}
++
++/*************************************************************************
+  *              MODULE_InitDLL
+  */
+ static NTSTATUS MODULE_InitDLL( WINE_MODREF *wm, UINT reason, LPVOID lpReserved )
+@@ -1680,7 +1706,14 @@
+     /* Skip calls for modules loaded with special load flags */
+ 
+     if (wm->ldr.Flags & LDR_DONT_RESOLVE_REFS) return STATUS_SUCCESS;
+-    if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, reason );
++    if (wm->ldr.TlsIndex == -1)
++    {
++        if (!skip_tls_modules[0] || !skip_tls_callbacks( wm ))
++            call_tls_callbacks( wm->ldr.DllBase, reason );
++        else if (reason == DLL_PROCESS_ATTACH)
++            MESSAGE( "wine: not calling TLS callbacks of %s (WINE_SKIP_TLS_CALLBACKS)\n",
++                     debugstr_us( &wm->ldr.BaseDllName ) );
++    }
+     if (!entry) return STATUS_SUCCESS;
+ 
+     if (TRACE_ON(relay))
+@@ -4199,6 +4232,16 @@
+     is_prefix_bootstrap =
+         RtlQueryEnvironmentVariable_U( NULL, &bootstrap_mode_str, &val_str ) != STATUS_VARIABLE_NOT_FOUND;
+ 
++    {
++        UNICODE_STRING skip_tls_str = RTL_CONSTANT_STRING( L"WINE_SKIP_TLS_CALLBACKS" );
++
++        val_str.Buffer = skip_tls_modules;
++        val_str.MaximumLength = sizeof(skip_tls_modules) - sizeof(WCHAR);
++        if (RtlQueryEnvironmentVariable_U( NULL, &skip_tls_str, &val_str ))
++            val_str.Length = 0;
++        skip_tls_modules[val_str.Length / sizeof(WCHAR)] = 0;
++    }
++
+     InitializeObjectAttributes( &attr, &session_manager_str, OBJ_CASE_INSENSITIVE, 0, NULL );
+     if (!NtOpenKey( &hkey, KEY_QUERY_VALUE, &attr ))
+     {

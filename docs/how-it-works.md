@@ -24,35 +24,62 @@ Wine 8.1, 8.2 and 8.3 don't call TLS callbacks for DLLs loaded with `LoadLibrary
 inverted TlsIndex check", Wine 8.4, bug 54539) put it back. So the callback runs once and the game
 starts. WineHQ bug 57162 reports the same pattern for 3DXChat: it works only on 8.3.
 
-**What the patcher does:** it installs Kron4ek's `wine-8.3-amd64` build into Lutris (checksum
-pinned in `manifest.json`) and makes the game's Lutris entry use it.
+**What the patcher does:** it runs the game on Wine 11.23 with one change to Wine's `ntdll.dll`
+([src/ntdll/skip-tls-callbacks.diff](../src/ntdll/skip-tls-callbacks.diff)): `MODULE_InitDLL`
+doesn't call the TLS callbacks of the DLLs named in the environment variable
+`WINE_SKIP_TLS_CALLBACKS` (base names, separated by commas, semicolons or spaces). The Lutris entry
+sets it to `GameAssembly.dll`, so that one DLL gets what Wine 8.1–8.3 did for every DLL, and all
+other DLLs keep Wine's normal behaviour. Without the variable the patched `ntdll.dll` behaves like
+the stock one. When it skips a DLL, Wine prints
+`wine: not calling TLS callbacks of L"GameAssembly.dll" (WINE_SKIP_TLS_CALLBACKS)` once.
 
-A proper fix for newer Wine would be for `ntdll` to report `Locked` for pages locked with
-`NtLockVirtualMemory`, and to tolerate `RLIMIT_MEMLOCK`. A smaller one is to skip TLS callbacks for
-`GameAssembly.dll` only (see [macos.md](macos.md)). Neither is done yet.
+- `tools/build.sh` (and CI) downloads the Wine 11.23 source (checksum pinned in `manifest.json`),
+  applies the diff, configures Wine for x86_64 only and builds just
+  `dlls/ntdll/x86_64-windows/ntdll.dll`, the Windows (PE) half of ntdll. The patch's
+  `manifest.json` carries that DLL's SHA-256.
+- The patcher installs Kron4ek's `wine-11.23-amd64` build (checksum pinned) into Lutris under its
+  own name, `wine-11.23-amd64-m3dr`, so it isn't mistaken for a stock 11.23, and replaces its
+  `lib/wine/x86_64-windows/ntdll.dll` with the patch's. The PE and Unix halves of ntdll belong
+  together, so the DLL must come from exactly the runner's Wine version; the patcher refuses a
+  patch whose ntdll was built for another one.
+- `check` compares the runner's `ntdll.dll` with the patch's and looks for the variable in the
+  Lutris entry. `update` puts back a replaced `ntdll.dll`.
 
-## 2. The launcher fails with crypto error 0x80090029
+Patch 1.0 used Kron4ek's `wine-8.3-amd64` instead. An entry can stay on it (see section 2); `update`
+asks before it moves an entry from 8.3 to 11.23, because Wine 11.23 converts the prefix and 8.3
+can't use it afterwards. By default it makes a new prefix and leaves the old one alone.
+
+A proper fix in Wine would be for `ntdll` to report `Locked` for pages locked with
+`NtLockVirtualMemory`, and to tolerate `RLIMIT_MEMLOCK`.
+
+## 2. On Wine 8.3, the launcher fails with crypto error 0x80090029
 
 The launcher imports its EC P-256 update-signing key with `NCryptImportKey` and a curve-name
-parameter. Wine supports that only from 11.20 on, so Wine 8.3 fails.
+parameter. Wine supports that only from 11.20 on, so Wine 8.3 fails. Wine 11.23 has it, so this
+part is only for Lutris entries that stay on Wine 8.3.
 
-**What the patcher does:** `src/ncrypt/main.c` is Wine 11.23's `dlls/ncrypt/main.c`, unchanged,
-built as a native Windows DLL with MinGW (`shim/` holds two small headers that replace Wine's
-internal ones). The patcher copies it into the prefix's `system32` and the Lutris entry sets the DLL
-override `ncrypt=n,b`.
+**What the patcher does there:** `src/ncrypt/main.c` is Wine 11.23's `dlls/ncrypt/main.c`,
+unchanged, built as a native Windows DLL with MinGW (`shim/` holds two small headers that replace
+Wine's internal ones). For an entry on Wine 8.3 the patcher copies it into the prefix's `system32`
+and the entry sets the DLL override `ncrypt=n,b`. When an entry moves to Wine 11.23, the patcher
+removes both (Wine's own `ncrypt.dll`, marked "Wine builtin DLL", is left alone). The patch still
+contains `ncrypt.dll` for these entries, and because patcher 1.0 refuses a patch without it, so it
+can still update itself.
 
-## 3. Wine 8.3 needs a few prefix tweaks
+## 3. A few prefix tweaks
 
 | Setting | Why |
 | --- | --- |
 | `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` | Wine 8.3 has no `icu.dll`; .NET can't start without it otherwise |
-| `DOTNET_EnableWriteXorExecute=0` | otherwise the .NET runtime crashes (0x80131506) |
+| `DOTNET_EnableWriteXorExecute=0` | otherwise the .NET runtime crashes on Wine 8.3 (0x80131506) |
 | Launcher reports Windows 8.1 (`AppDefaults\Match3D Reborn.exe`) | WinForms otherwise calls `user32.GetThreadDpiHostingBehavior`, which Wine 8.3 lacks |
+| `mscoree` stays enabled | Wine's loader needs it for the launcher's IL-only assemblies; without it the launcher dies with `0xe0434352` (seen on Wine 11.23). The patcher turns it off only for its own `wineboot` and `reg` runs, which skips Wine's Mono prompt |
 | A drive letter for the folder that holds the game | from `Z:\` the updater refuses: "Update paths cannot cross symbolic links or junctions" |
 | DXVK 2.6.2 | Direct3D 11 over Vulkan. The patcher installs it into Lutris's runtime folder if Lutris doesn't have it |
 
-The environment variables, DLL override and DXVK version are in the Lutris entry. The Windows
-version and the drive letter are in the prefix.
+The first three were needed on Wine 8.3. They were also set in every Wine 11.23 test, where they're
+harmless; whether 11.23 still needs them wasn't tested. The environment variables and DXVK version
+are in the Lutris entry. The Windows version and the drive letter are in the prefix.
 
 ## 4. TVs never play
 
@@ -61,18 +88,23 @@ Reborn's in-game TVs (and the login background video) use AVPro Video.
 1. The Reborn runtime tells AVPro to use its **WinRT** backend. That backend needs Windows 10 media
    classes (`Windows.Media.Playback.MediaPlayer`, `AdaptiveMediaSource`, `Windows.Web.Http`) that no
    Wine version has, so the TV stays on "Loading video..." forever.
-2. AVPro's **MediaFoundation** backend works in Wine 8.3, but Wine can't open `http://` URLs there
-   (`MFCreateUrlmonSchemePlugin` is a stub), and no Wine version plays HLS (`.m3u8`), which is what
-   YouTube links become.
-3. AVPro hands every frame from its own D3D11 device to Unity's through a shared texture. DXVK
-   needs `VK_KHR_external_memory_win32` for that, which Wine 8.3 doesn't have, so the picture stays
-   blank even when the video plays.
+2. AVPro's **MediaFoundation** backend works in Wine, but Wine 8.3 can't open `http://` URLs there
+   (`MFCreateUrlmonSchemePlugin` is a stub), Wine 11.23's own http handler can't play these
+   links, and no Wine version plays HLS (`.m3u8`), which is what YouTube links become.
+3. AVPro hands every frame from its own D3D11 device to Unity's through a shared texture. On Wine
+   8.3, DXVK can't create one (it needs `VK_KHR_external_memory_win32`), so the picture stays
+   blank even when the video plays. On Wine 11.23 with DXVK 2.6.2 the texture is created, but
+   Unity's device can't open it, and the game crashes at the login screen.
 4. Reborn keeps every TV in a room at the same position by seeking. Wine 8.3's media engine doesn't
-   support seeking (`SetCurrentTime` returns `E_NOTIMPL`).
+   support seeking (`SetCurrentTime` returns `E_NOTIMPL`). Wine 11.23's does.
 
 **What the patcher does:** it installs `rebornmf.dll` (`src/rebornmf/`) and registers it as
-MediaFoundation's first `file:` and `http:`/`https:` scheme handler. Nothing in the game folder is
-changed.
+MediaFoundation's first `file:` and `http:`/`https:` scheme handler, in the 64-bit registry view
+(the game is 64-bit). MediaFoundation tries a scheme's handlers in CLSID order, so the CLSIDs are
+chosen to sort first: `{1c6f0a8e-...}` before Wine's `{477ec299-...}` for `file:`, and
+`{268a16b7-...}` before Wine 11's `{44cb442b-...}` for `http:`/`https:`. (Patch 1.0 used
+`{5b1f2c3e-...}`, which sorts after Wine 11's handler, and wrote it to the 32-bit view on Wine 8.3,
+where the game never looked; the patcher removes both.) Nothing in the game folder is changed.
 
 - **Backend switch** (`rebornmf.c`). The `file:` handler passes every request on to Wine's own
   handler, but it makes the game load the DLL. Inside the game process the DLL waits for
@@ -83,21 +115,31 @@ changed.
 - **http/HLS.** For each TV URL the `http:` handler asks `reborn_tv_helper.py` (on
   `127.0.0.1:47851`) for a local file. The helper downloads the URL once with ffmpeg and remuxes it
   into an MP4 without re-encoding (HLS, including separate audio and video playlists, and plain MP4).
-  The DLL then opens that file with Wine's MP4 support (GStreamer). The DLL starts the helper itself
+  The DLL then opens that file with Wine's MP4 support (GStreamer). The helper answers only when
+  the file is ready, which can take a minute for a long video, so the DLL waits up to 35 minutes
+  for the answer. That needs `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT`: `WinHttpSetTimeouts`
+  doesn't set it, and Wine 11's winhttp otherwise gives up after 21 seconds (the patch before
+  this fix did, so long videos failed the first time). The DLL starts the helper itself
   with the command stored in `HKCU\Software\Match3DRebornTV\HelperCommand`. Files are cached in
   `~/.cache/match3d-reborn-tv/` for a day (4 GB at most).
-- **Picture** (`d3dbridge.c`). When DXVK can't create a shared texture, the DLL returns a stand-in
-  handle, gives Unity's device its own texture, and copies each finished frame across, using AVPro's
-  keyed-mutex calls as the signal. Copies go through three staging textures, so they don't stall the
-  game, and unchanged frames aren't copied again. Only standard D3D11/DXGI calls are used.
+- **Picture** (`d3dbridge.c`). The DLL first tests, on a test device, whether a shared texture can
+  be opened on a second device. If it can't (Wine 11.23 with DXVK 2.6.2), it bridges every shared
+  texture; otherwise only those DXVK can't create (Wine 8.3), which is none where sharing works, as
+  on Proton or Windows. A bridged texture gets a stand-in handle, Unity's device gets its own texture,
+  and the DLL copies each finished frame across, using AVPro's keyed-mutex calls as the signal.
+  Copies go through three staging textures, so they don't stall the game, and unchanged frames
+  aren't copied again. Only standard D3D11/DXGI calls are used. With DXVK 3.x the opening test
+  might throw instead of failing, so stay on DXVK 2.6.2 until that's checked.
 - **Seeking** (`d3dbridge.c`). The DLL hooks Wine's media engine: a seek stops the media session
   and restarts it at the new position, and the player reports "seeking", then "seeked", as on
   Windows. A seek after the video ended plays on from the new position, and joining a room whose
   video has finished shows its last frame. The hook checks Wine 8.3's media engine layout on a test
-  engine first and stays off if it doesn't match.
+  engine first and stays off if it doesn't match. On Wine 11.23 it stays off ("seeking not added"),
+  as it should: that media engine seeks by itself. The one difference there is that joining a room
+  whose video has finished shows the first frame instead of the last.
 
-Limits: a TV starts once its whole video is downloaded (usually 2 to 3 seconds), and live streams
-don't play.
+Limits: a TV starts once its whole video is downloaded (usually a few seconds, up to a minute for
+a long video), and live streams don't play.
 
 ## 5. WASD doesn't move you (in rooms you host)
 
@@ -123,10 +165,10 @@ update that moves them, the DLL logs "runtime build differs" and does nothing.
 
 | What | Where |
 | --- | --- |
-| Wine 8.3 | `<Lutris data>/runners/wine/wine-8.3-amd64/` |
+| Wine 11.23 with the patched `ntdll.dll` | `<Lutris data>/runners/wine/wine-11.23-amd64-m3dr/` (patch 1.0: `wine-8.3-amd64/`) |
 | DXVK 2.6.2 (if Lutris doesn't have it) | `<Lutris data>/runtime/dxvk/v2.6.2/` |
-| Lutris entry | a row in `<Lutris data>/pga.db` (backed up first as `pga.db.m3dr-backup-<time>`) and `<Lutris config>/games/match3d-reborn-<time>.yml` |
-| Wine prefix | `~/Games/match3d-reborn-prefix/` by default; `ncrypt.dll` and `rebornmf.dll` in its `system32`, registry keys, a drive letter, and `m3dr-patch.json` (patch version) |
+| Lutris entry | a row in `<Lutris data>/pga.db` (backed up first as `pga.db.m3dr-backup-<time>`) and `<Lutris config>/games/match3d-reborn-<time>.yml`. `update` rewrites the `.yml` only where it has to, after a backup (`.yml.m3dr-backup-<time>`) and only while Lutris is closed |
+| Wine prefix | `~/Games/match3d-reborn-prefix/` by default; `rebornmf.dll` in its `system32` (and `ncrypt.dll` on Wine 8.3), registry keys, a drive letter, and `m3dr-patch.json` (patch and Wine version) |
 | Patch files and TV helper | `~/.local/share/m3dr-linux-patcher/` |
 
 `<Lutris data>` is `~/.local/share/lutris` (Flatpak: `~/.var/app/net.lutris.Lutris/data/lutris`).
@@ -141,6 +183,8 @@ with `flatpak-spawn --host python3 ...`. That needs `python3` and `ffmpeg` on th
 `m3dr-patcher check` (and the end of every install and update) reads the game files and looks for
 everything the DLL patches, without starting the game:
 
+- the Lutris entry's Wine, its `ntdll.dll` and its `WINE_SKIP_TLS_CALLBACKS`, and the registered
+  TV handlers;
 - the release ID and the SHA-256 of `Match3D.Native.dll`, compared with the builds listed under
   `tested_runtime` in `manifest.json`;
 - the two `videoApi = WinRT` instructions (the same byte pattern the DLL uses);
@@ -148,7 +192,8 @@ everything the DLL patches, without starting the game:
 - the bytes of the two host checks the WASD fix skips.
 
 It then reads the newest game session in `rebornmf.log` and reports what the DLL actually did:
-"TV video backend switched", "video picture bridge installed", "seeking added", "WASD works in rooms
-you host", how many TV links opened and how many failed. If the game changed so that a fix no longer
+"TV video backend switched", "video picture bridge installed", "seeking added" (on Wine 11.23:
+"Wine does it itself"), "WASD works in rooms you host", how many TV links opened and how many
+failed. If the game changed so that a fix no longer
 applies, the DLL leaves that part alone (the game keeps working, just without that fix) and `check`
 says which part.

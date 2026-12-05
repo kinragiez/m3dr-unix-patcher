@@ -65,6 +65,10 @@ static CRITICAL_SECTION table_cs;
 static struct bridge bridges[MAX_BRIDGES];
 static volatile LONG bridge_count;
 static BOOL engine_hooks;  /* TransferVideoFrame is hooked, so "written" is reliable */
+/* Real shared handles are created but can't be opened (DXVK 2.x on upstream
+   Wine 9+: no Proton shared-resource driver), so every shared texture is
+   bridged. */
+static BOOL bridge_all;
 
 static HRESULT (STDMETHODCALLTYPE *orig_OpenSharedResource)(ID3D11Device *, HANDLE, REFIID, void **);
 static HRESULT (STDMETHODCALLTYPE *orig_OpenSharedResource1)(ID3D11Device1 *, HANDLE, REFIID, void **);
@@ -360,7 +364,9 @@ static HRESULT STDMETHODCALLTYPE hook_OpenSharedResource1(ID3D11Device1 *dev, HA
 
 static HRESULT STDMETHODCALLTYPE hook_GetSharedHandle(IDXGIResource1 *res, HANDLE *out)
 {
-    HRESULT hr = orig_GetSharedHandle(res, out);
+    HRESULT hr;
+    if (bridge_all && out && fake_handle((IUnknown *)res, FALSE, out)) return S_OK;
+    hr = orig_GetSharedHandle(res, out);
     if ((FAILED(hr) || (out && !*out)) && out && fake_handle((IUnknown *)res, FALSE, out)) return S_OK;
     return hr;
 }
@@ -368,7 +374,9 @@ static HRESULT STDMETHODCALLTYPE hook_GetSharedHandle(IDXGIResource1 *res, HANDL
 static HRESULT STDMETHODCALLTYPE hook_CreateSharedHandle(IDXGIResource1 *res, const SECURITY_ATTRIBUTES *sa,
                                                          DWORD access, const WCHAR *name, HANDLE *out)
 {
-    HRESULT hr = orig_CreateSharedHandle(res, sa, access, name, out);
+    HRESULT hr;
+    if (bridge_all && out && !name && fake_handle((IUnknown *)res, TRUE, out)) return S_OK;
+    hr = orig_CreateSharedHandle(res, sa, access, name, out);
     if (FAILED(hr) && out && !name && fake_handle((IUnknown *)res, TRUE, out)) return S_OK;
     return hr;
 }
@@ -1020,6 +1028,29 @@ BOOL WINAPI RebornBridgeInstall(void)
     {
         log_msg("d3d bridge: texture lacks IDXGIResource1/IDXGIKeyedMutex, not installed");
         goto done;
+    }
+    /* Can a real shared texture be opened again? With DXVK 2.x on upstream
+       Wine the handle is created, but opening it fails and AVPro then uses a
+       NULL texture. Test before hooking, with the original methods. */
+    {
+        ID3D11Device1 *dev1 = NULL;
+        ID3D11Texture2D *opened = NULL;
+        HANDLE h = NULL;
+
+        if (FAILED(hr = IDXGIResource1_CreateSharedHandle(res, NULL, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                                          NULL, &h)))
+            log_msg("d3d bridge: shared handles fail here (hr %08lx), bridging those", hr);
+        else if (FAILED(ID3D11Device_QueryInterface(dev, &IID_ID3D11Device1, (void **)&dev1)) ||
+                 FAILED(hr = ID3D11Device1_OpenSharedResource1(dev1, h, &IID_ID3D11Texture2D, (void **)&opened)) ||
+                 !opened)
+        {
+            bridge_all = TRUE;
+            log_msg("d3d bridge: shared textures can't be opened here (hr %08lx), bridging all of them", hr);
+        }
+        else log_msg("d3d bridge: shared textures work here, bridging only failed ones");
+        if (opened) ID3D11Texture2D_Release(opened);
+        if (dev1) ID3D11Device1_Release(dev1);
+        if (h) CloseHandle(h);
     }
     orig_OpenSharedResource = patch_slot(dev, offsetof(ID3D11DeviceVtbl, OpenSharedResource), hook_OpenSharedResource);
     orig_OpenSharedResource1 = patch_slot(dev, offsetof(ID3D11Device1Vtbl, OpenSharedResource1), hook_OpenSharedResource1);

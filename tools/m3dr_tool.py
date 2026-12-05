@@ -6,8 +6,10 @@
   lutris-add    --db DB --games DIR ...          adds a Lutris entry (JSON)
   lutris-remove --db DB --games DIR --id N       removes a Lutris entry
   lutris-check  --games DIR --configpath C       problems in an entry's config
+  lutris-set    --games DIR --configpath C ...   moves an entry to the patch's Wine, fixes its settings
   runtime       --game-dir D [--manifest M]      checks the game build the patches expect
   reg-file      --out F [--helper CMD] [--uninstall]   registry changes for the prefix
+  tv-handlers   --prefix P                       are the TV video handlers registered (64-bit view)
   log-summary   --prefix P                       what the last game session logged
   vercmp        A B                              prints -1, 0 or 1
 
@@ -34,12 +36,25 @@ SLUG = "match3d-reborn"
 EXE = "Match3D Reborn.exe"
 NATIVE_DLL = os.path.join("Data", "Runtime", "native", "Match3D.Native.dll")
 
-# Registry IDs used by rebornmf.dll (src/rebornmf/rebornmf.c).
-HTTP_CLSID = "{5b1f2c3e-8d4a-4e6b-9c71-2a6f0e3d8b41}"
+# Registry IDs used by rebornmf.dll (src/rebornmf/rebornmf.c). MediaFoundation
+# tries a scheme's handlers in name order and uses the first one that works.
+# The http:/https: one must sort before Wine 9+'s own {44cb442b-...}, which
+# can't play HLS. The DLL still answers to the old one (patch 1.0), which the
+# patcher now removes.
+HTTP_CLSID = "{268a16b7-6ca9-45d5-8890-0eb164de5562}"
+OLD_HTTP_CLSIDS = ["{5b1f2c3e-8d4a-4e6b-9c71-2a6f0e3d8b41}"]
 # Must sort before Wine's {477ec299-...}: MediaFoundation tries file: handlers
 # in name order and uses the first one that loads.
 FILE_CLSID = "{1c6f0a8e-3b52-4d7e-a9f4-7e2d5c1b6a93}"
 SCHEMES = r"HKEY_LOCAL_MACHINE\Software\Microsoft\Windows Media Foundation\SchemeHandlers"
+SCHEMES32 = r"HKEY_LOCAL_MACHINE\Software\Wow6432Node\Microsoft\Windows Media Foundation\SchemeHandlers"
+CLASSES = r"HKEY_LOCAL_MACHINE\Software\Classes\CLSID"
+CLASSES32 = r"HKEY_LOCAL_MACHINE\Software\Classes\Wow6432Node\CLSID"
+
+# Lutris entry settings. The patched ntdll.dll skips the TLS callbacks of the
+# DLLs named in TLS_ENV; without it the game's anti-tamper freezes the game.
+TLS_ENV, TLS_DLL = "WINE_SKIP_TLS_CALLBACKS", "GameAssembly.dll"
+DOTNET_ENV = {"DOTNET_EnableWriteXorExecute": "0", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
 
 # Code the in-memory patches expect in Match3D.Native.dll. These mirror the
 # checks rebornmf.dll makes at runtime (rebornmf.c: match_site; wasd.c: slots
@@ -201,9 +216,9 @@ def lutris_config(args):
     return {
         "game": {"arch": "win64", "exe": os.path.join(args.game_dir, EXE), "prefix": args.prefix,
                  "working_dir": args.game_dir},
-        "system": {"env": {"DOTNET_EnableWriteXorExecute": "0", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
-                   "gamescope": False},
-        "wine": {"dxvk": True, "dxvk_version": args.dxvk, "overrides": {"ncrypt": "n,b", "winemenubuilder.exe": "d"},
+        "system": {"env": {**DOTNET_ENV, TLS_ENV: TLS_DLL}, "gamescope": False},
+        # Never disable mscoree here: Wine needs it to load the launcher's .NET files.
+        "wine": {"dxvk": True, "dxvk_version": args.dxvk, "overrides": {"winemenubuilder.exe": "d"},
                  "version": args.wine_version},
     }
 
@@ -242,8 +257,40 @@ def lutris_remove(args):
     print(f"removed Lutris entry {args.id} (config kept as {path}.removed)")
 
 
+def tls_skip_set(env):
+    names = re.split(r"[,; ]+", str((env or {}).get(TLS_ENV, "")))
+    return any(n.lower() == TLS_DLL.lower() for n in names)
+
+
+def is_disabled(order):
+    return str(order).replace(" ", "").lower() in ("", "d", "disabled")
+
+
+def env_overrides_without_mscoree(value):
+    """WINEDLLOVERRIDES without a group that disables mscoree (None: no change)."""
+    groups, changed = [], False
+    for group in str(value).split(";"):
+        names, eq, order = group.partition("=")
+        if eq and is_disabled(order) and any(n.strip().lower() == "mscoree" for n in names.split(",")):
+            names = ",".join(n for n in names.split(",") if n.strip().lower() != "mscoree")
+            changed = True
+            if not names.strip():
+                continue
+        groups.append(names + eq + order)
+    return ";".join(groups) if changed else None
+
+
+def mscoree_disabled(wine, env):
+    overrides = wine.get("overrides") if isinstance(wine.get("overrides"), dict) else {}
+    return ("mscoree" in overrides and is_disabled(overrides["mscoree"])) or \
+        env_overrides_without_mscoree((env or {}).get("WINEDLLOVERRIDES", "")) is not None
+
+
 def lutris_check(args):
-    """Prints one problem per line; nothing when the entry looks right."""
+    """Prints one problem per line; nothing when the entry looks right.
+
+    --route legacy: the entry still uses Wine 8.3 (patch 1.0's setup), which
+    needs the ncrypt override instead of the TLS skip."""
     path, cfg = read_config(args.games, args.configpath)
     if cfg is None:
         print(f"FAIL config file missing or unreadable: {path}")
@@ -256,11 +303,15 @@ def lutris_check(args):
         print("FAIL no Wine prefix set")
     elif not os.path.isdir(os.path.join(game["prefix"], "drive_c")):
         print(f"FAIL Wine prefix doesn't exist yet: {game['prefix']}")
-    if str((wine.get("overrides") or {}).get("ncrypt", "")).replace(" ", "") not in ("n,b", "native,builtin"):
-        print("FAIL DLL override ncrypt=n,b missing (the launcher's update check fails without it)")
     env = system.get("env") or {}
-    for key in ("DOTNET_EnableWriteXorExecute", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"):
-        want = "0" if key == "DOTNET_EnableWriteXorExecute" else "1"
+    if args.route == "legacy":
+        if str((wine.get("overrides") or {}).get("ncrypt", "")).replace(" ", "") not in ("n,b", "native,builtin"):
+            print("FAIL DLL override ncrypt=n,b missing (on Wine 8.3 the launcher's update check fails without it)")
+    elif not tls_skip_set(env):
+        print(f"FAIL environment variable {TLS_ENV}={TLS_DLL} missing (the game freezes at startup without it)")
+    if mscoree_disabled(wine, env):
+        print("FAIL a DLL override turns mscoree off, so the launcher can't start (Wine needs mscoree for its .NET files)")
+    for key, want in DOTNET_ENV.items():
         if str(env.get(key, "")) != want:
             print(f"FAIL environment variable {key}={want} missing")
     if wine.get("dxvk") is False:
@@ -272,6 +323,95 @@ def lutris_check(args):
     wine_bin = wine.get("custom_wine_path") if version == "custom" else (
         os.path.join(args.wine_dir, version, "bin", "wine") if version and args.wine_dir else "")
     print(f"WINE {wine_bin or '(Lutris default)'}")
+
+
+class CantRewrite(Exception):
+    pass
+
+
+def section(cfg, name):
+    if not isinstance(cfg.get(name), dict):
+        cfg[name] = {}
+    return cfg[name]
+
+
+def set_entry(cfg, args):
+    """Changes cfg in place; returns what changed, in words."""
+    changes = []
+    game, wine, system = section(cfg, "game"), section(cfg, "wine"), section(cfg, "system")
+    env = section(system, "env")
+    if args.wine_version and wine.get("version") != args.wine_version:
+        wine["version"] = args.wine_version
+        changes.append(f"Wine version: {args.wine_version}")
+    if args.prefix and game.get("prefix") != args.prefix:
+        game["prefix"] = args.prefix
+        changes.append(f"Wine prefix: {args.prefix}")
+    if not tls_skip_set(env):
+        old = str(env.get(TLS_ENV, "")).strip(" ,;")
+        env[TLS_ENV] = f"{old},{TLS_DLL}" if old else TLS_DLL
+        changes.append(f"environment variable {TLS_ENV}={env[TLS_ENV]}")
+    for key, want in DOTNET_ENV.items():
+        if str(env.get(key, "")) != want:
+            env[key] = want
+            changes.append(f"environment variable {key}={want}")
+    overrides = wine.get("overrides") if isinstance(wine.get("overrides"), dict) else {}
+    if "ncrypt" in overrides:
+        del overrides["ncrypt"]
+        changes.append("DLL override for ncrypt removed (only Wine 8.3 needed it)")
+    if "mscoree" in overrides and is_disabled(overrides["mscoree"]):
+        del overrides["mscoree"]
+        changes.append("DLL override that turned mscoree off removed")
+    fixed = env_overrides_without_mscoree(env.get("WINEDLLOVERRIDES", ""))
+    if fixed is not None:
+        env["WINEDLLOVERRIDES"] = fixed
+        changes.append("mscoree removed from WINEDLLOVERRIDES (it must stay on)")
+    return changes
+
+
+def dump_config(cfg, text):
+    try:
+        import yaml  # type: ignore
+        return yaml.safe_dump(cfg, default_flow_style=False)
+    except ImportError:
+        pass
+    # Without PyYAML only a config that the small reader reads back exactly
+    # (one this patcher wrote) is rewritten, so nothing in it gets lost.
+    body = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if yaml_dump(yaml_load(text)) != body:
+        raise CantRewrite("this Lutris config needs PyYAML (python3-yaml) to be changed safely")
+    return "\n".join(yaml_dump(cfg)) + "\n"
+
+
+def lutris_set(args):
+    """Prints CHANGED lines (or UNCHANGED); FAIL lines and exit 3 if it can't."""
+    path = os.path.join(args.games, f"{args.configpath}.yml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        cfg = yaml_load(text)
+    except (OSError, ValueError) as e:
+        print(f"FAIL can't read {path}: {e}")
+        sys.exit(3)
+    changes = set_entry(cfg, args)
+    if not changes:
+        print("UNCHANGED")
+        return
+    try:
+        body = dump_config(cfg, text)
+    except CantRewrite as e:
+        print(f"FAIL {e}. Change these in Lutris (Configure) yourself: {'; '.join(changes)}")
+        sys.exit(3)
+    if not args.dry_run:
+        verb = "Written" if text.startswith("# Written by m3dr-linux-patcher") else "Changed"
+        header = f"# {verb} by m3dr-linux-patcher {args.patcher_version} (https://github.com/kinragiez/m3dr-unix-patcher).\n"
+        backup = f"{path}.m3dr-backup-{int(time.time())}"
+        shutil.copy2(path, backup)
+        with open(path + ".m3dr-new", "w", encoding="utf-8") as f:
+            f.write(header + body)
+        os.replace(path + ".m3dr-new", path)
+        print(f"BACKUP {backup}")
+    for change in changes:
+        print(f"CHANGED {change}")
 
 
 # ------------------------------------------------------------- runtime ----
@@ -371,19 +511,30 @@ def reg_escape(s):
 
 
 def reg_file(args):
+    """The .reg file that registers the TV handlers, or (--uninstall) removes
+    them. Import it with "reg import FILE /reg:64": the paths below then name
+    the 64-bit view and, under Wow6432Node, the 32-bit one."""
     dll = r"C:\windows\system32\rebornmf.dll"
     lines = ["Windows Registry Editor Version 5.00", ""]
+
+    def drop(schemes, classes, clsids):
+        for scheme in ("http:", "https:", "file:"):
+            lines.extend([f"[{schemes}\\{scheme}]"] + [f'"{c}"=-' for c in clsids] + [""])
+        for c in clsids:
+            lines.extend([f"[-{classes}\\{c}]", ""])
+
+    ours = OLD_HTTP_CLSIDS + [HTTP_CLSID, FILE_CLSID]
+    # Removed first in both cases. Patch 1.0 wrote its keys to the 32-bit view
+    # on Wine 8.3, where the 64-bit game doesn't look, and its http CLSID sorts
+    # after Wine 11's own http handler.
+    drop(SCHEMES32, CLASSES32, ours)
+    drop(SCHEMES, CLASSES, ours if args.uninstall else OLD_HTTP_CLSIDS)
     if args.uninstall:
-        for scheme in ("http:", "https:"):
-            lines += [f"[{SCHEMES}\\{scheme}]", f'"{HTTP_CLSID}"=-', ""]
-        lines += [f"[{SCHEMES}\\file:]", f'"{FILE_CLSID}"=-', ""]
-        lines += [f"[-HKEY_LOCAL_MACHINE\\Software\\Classes\\CLSID\\{HTTP_CLSID}]", "",
-                  f"[-HKEY_LOCAL_MACHINE\\Software\\Classes\\CLSID\\{FILE_CLSID}]", "",
-                  "[-HKEY_CURRENT_USER\\Software\\Match3DRebornTV]", ""]
+        lines += ["[-HKEY_CURRENT_USER\\Software\\Match3DRebornTV]", ""]
     else:
         for clsid, name in ((HTTP_CLSID, "Match3D Reborn TV http scheme handler"),
                             (FILE_CLSID, "Match3D Reborn TV backend switch (file: pass-through)")):
-            key = f"HKEY_LOCAL_MACHINE\\Software\\Classes\\CLSID\\{clsid}"
+            key = f"{CLASSES}\\{clsid}"
             lines += [f"[{key}]", f'@="{reg_escape(name)}"', "",
                       f"[{key}\\InprocServer32]", f'@="{reg_escape(dll)}"', '"ThreadingModel"="Both"', ""]
         for scheme in ("http:", "https:"):
@@ -391,18 +542,61 @@ def reg_file(args):
         lines += [f"[{SCHEMES}\\file:]", f'"{FILE_CLSID}"="Match3D Reborn TV backend switch"', ""]
         lines += ["[HKEY_CURRENT_USER\\Software\\Match3DRebornTV]", f'"HelperCommand"="{reg_escape(args.helper)}"', ""]
         # WinForms in the launcher calls user32.GetThreadDpiHostingBehavior
-        # (missing in Wine 8.3) unless the launcher sees Windows 8.1.
+        # (missing in Wine 8.3) unless the launcher sees Windows 8.1. Kept on
+        # Wine 11.23, where it was tested that way.
         lines += ["[HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\Match3D Reborn.exe]", '"Version"="win81"', ""]
     with open(args.out, "w", encoding="utf-16") as f:  # UTF-16 with BOM, like regedit
         f.write("\r\n".join(lines) + "\r\n")
+
+
+def reg_sections(path):
+    """{key in lower case: value names in lower case} from a Wine .reg file."""
+    sections, cur = {}, None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("["):
+                cur = sections.setdefault(line[1:line.find("]")].replace("\\\\", "\\").lower(), set())
+            elif cur is not None and line.startswith('"'):
+                cur.add(line[1:line.find('"', 1)].lower())
+    return sections
+
+
+def tv_handlers(args):
+    """ok, old (patch 1.0's http CLSID), 32bit (only where the 64-bit game
+    doesn't look; patch 1.0 did that on Wine 8.3) or missing."""
+    try:
+        sec = reg_sections(os.path.join(args.prefix, "system.reg"))
+    except OSError:
+        print("missing")
+        return
+
+    def registered(view, http):
+        def has(scheme, clsid):
+            key = f"software\\{view}microsoft\\windows media foundation\\schemehandlers\\{scheme}"
+            return clsid.lower() in sec.get(key, set())
+        return has("file:", FILE_CLSID) and has("http:", http) and has("https:", http)
+
+    classes = all(f"software\\classes\\clsid\\{c.lower()}\\inprocserver32" in sec for c in (FILE_CLSID, HTTP_CLSID))
+    if registered("", HTTP_CLSID) and classes:
+        print("ok")
+    elif any(registered("", c) for c in OLD_HTTP_CLSIDS):
+        print("old")
+    elif any(registered("wow6432node\\", c) for c in [HTTP_CLSID] + OLD_HTTP_CLSIDS):
+        print("32bit")
+    else:
+        print("missing")
 
 
 # ----------------------------------------------------------------- logs ----
 
 def log_summary(args):
     user = os.environ.get("USER") or os.path.basename(os.path.expanduser("~"))
-    path = os.path.join(args.prefix, "drive_c", "users", user, "Temp", "rebornmf.log")
-    if not os.path.isfile(path):
+    # Wine 11 keeps the user's temp folder in AppData/Local/Temp, Wine 8.3 in Temp.
+    home = os.path.join(args.prefix, "drive_c", "users", user)
+    found = [p for p in (os.path.join(home, "AppData", "Local", "Temp", "rebornmf.log"),
+                         os.path.join(home, "Temp", "rebornmf.log")) if os.path.isfile(p)]
+    path = max(found, key=os.path.getmtime) if found else ""
+    if not path:
         print("INFO no game session logged yet (start the game once)")
         return
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -428,9 +622,20 @@ def log_summary(args):
         print("OK   TV video: runtime already uses MediaFoundation")
     else:
         print("WARN TV video: the backend switch didn't run (was the game window opened?)")
-    print("OK   video picture bridge installed" if has("d3d bridge: installed") else
-          "WARN video picture bridge not installed")
-    print("OK   video seeking added" if has("seeking added") else "WARN video seeking not added")
+    if not has("d3d bridge: installed"):
+        print("WARN video picture bridge not installed")
+    elif has("bridging all of them"):
+        print("OK   video picture bridge installed (copies every video frame: this Wine can't share them)")
+    else:
+        print("OK   video picture bridge installed")
+    # The seeking hook is for Wine 8.3's media engine. Wine 11.23 seeks by
+    # itself, so there the hook switches itself off ("seeking not added").
+    if has("seeking added"):
+        print("OK   video seeking added")
+    elif args.native_seeking:
+        print("OK   video seeking: Wine does it itself (the patch adds it only on Wine 8.3)")
+    else:
+        print("WARN video seeking not added")
     if has("wasd: host check skipped"):
         print("OK   WASD works in rooms you host")
     elif has("runtime build differs"):
@@ -442,8 +647,14 @@ def log_summary(args):
     failed = len(re.findall(r"rebornmf: failed http", text))
     if opened:
         print(f"INFO TV links opened: {opened}, ready to play: {ready}, failed: {failed}")
-    if re.search(r"could not start helper|helper not reachable|no reply from helper", text):
+    timeouts = len(re.findall(r"no reply from helper", text))
+    if re.search(r"could not start helper|helper not reachable", text):
         print("FAIL the TV download helper didn't start; check python3 and ffmpeg (m3dr-patcher check)")
+    elif timeouts:
+        # rebornmf.dll before the fix gave up after Wine 11's 21 s default
+        # while the helper was still downloading a long video.
+        print(f"WARN {timeouts} TV link(s) failed because the patch stopped waiting for the download helper; "
+              "the current patch waits until the video is ready (run: m3dr-patcher update)")
     elif re.search(r"rebornmf: helper: \d+", text):
         print("WARN the TV download helper refused a link (live streams aren't supported); "
               "see ~/.cache/match3d-reborn-tv/helper.log")
@@ -471,12 +682,19 @@ def main():
     s.set_defaults(fn=lutris_remove)
     s = sub.add_parser("lutris-check"); s.add_argument("--games"); s.add_argument("--configpath"); s.add_argument("--wine-dir", default="")
     s.add_argument("--runtime-dir", default="")
+    s.add_argument("--route", choices=("new", "legacy", "other"), default="new")
     s.set_defaults(fn=lutris_check)
+    s = sub.add_parser("lutris-set"); s.add_argument("--games", required=True); s.add_argument("--configpath", required=True)
+    s.add_argument("--patcher-version", required=True); s.add_argument("--wine-version", default="")
+    s.add_argument("--prefix", default=""); s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=lutris_set)
     s = sub.add_parser("runtime"); s.add_argument("--game-dir", required=True); s.add_argument("--manifest")
     s.set_defaults(fn=runtime)
     s = sub.add_parser("reg-file"); s.add_argument("--out", required=True); s.add_argument("--helper", default="")
     s.add_argument("--uninstall", action="store_true"); s.set_defaults(fn=reg_file)
-    s = sub.add_parser("log-summary"); s.add_argument("--prefix", required=True); s.set_defaults(fn=log_summary)
+    s = sub.add_parser("tv-handlers"); s.add_argument("--prefix", required=True); s.set_defaults(fn=tv_handlers)
+    s = sub.add_parser("log-summary"); s.add_argument("--prefix", required=True)
+    s.add_argument("--native-seeking", action="store_true"); s.set_defaults(fn=log_summary)
     s = sub.add_parser("vercmp"); s.add_argument("a"); s.add_argument("b"); s.set_defaults(fn=vercmp)
     args = p.parse_args()
     args.fn(args)

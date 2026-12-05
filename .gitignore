@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 *.log
 m3dr-report-*.tar.gz
+/cache/

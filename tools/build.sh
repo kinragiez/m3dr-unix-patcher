@@ -3,21 +3,90 @@
 #   dist/m3dr-linux-patch.tar.gz          the patch (what m3dr-patcher downloads)
 #   dist/m3dr-linux-patch.tar.gz.sha256   its checksum
 #   dist/m3dr-patcher                     the patcher itself
-# Needs the MinGW-w64 cross compiler (x86_64-w64-mingw32-gcc).
+#   dist/m3dr-patcher-macos               the Mac patcher (macos/)
+# Needs the MinGW-w64 cross compiler (x86_64-w64-mingw32-gcc), python3, and for
+# ntdll.dll (built from the Wine source) also gcc, make, bison, flex, patch and
+# curl.
+#
+#   WINE_SOURCE=FILE  use this wine-11.23.tar.xz instead of downloading it
+#   M3DR_CACHE=DIR    where the Wine source and its build are kept (default:
+#                     cache/). The Wine build is reused while the source and
+#                     src/ntdll/ stay the same.
 set -eu
 cd "$(dirname "$0")/.."
 CC="${CC:-x86_64-w64-mingw32-gcc}"
+STRIP="${STRIP:-x86_64-w64-mingw32-strip}"
 VERSION="$(sed -n 's/^PATCHER_VERSION="\(.*\)"/\1/p' m3dr-patcher)"
 OUT=build/m3dr-linux-patch
+CACHE="${M3DR_CACHE:-cache}"
+NTDLL_DIFF=src/ntdll/skip-tls-callbacks.diff
 # Same sources, same bytes: no build timestamp in the DLLs, so "is it up to
 # date" checks can compare files.
 REPRO="-Wl,--no-insert-timestamp"
+# strip writes the current time into a PE header unless this is set.
+export SOURCE_DATE_EPOCH=0
+
+manifest() {  # manifest key.subkey
+    python3 -c 'import json, sys
+v = json.load(open("manifest.json"))
+for k in sys.argv[1].split("."): v = v[k]
+print(v)' "$1"
+}
+sha256() { sha256sum "$1" | cut -d' ' -f1; }
+fail() { echo "error: $*" >&2; exit 1; }
+
+# ntdll.dll: Wine's own 64-bit ntdll.dll (PE half), built from the Wine source
+# the runner was built from, with src/ntdll's change (skip the TLS callbacks of
+# the DLLs named in WINE_SKIP_TLS_CALLBACKS). Configured for x86_64 only and
+# without the optional libraries: only this one DLL is built.
+build_ntdll() {
+    wine_version="$(manifest ntdll.wine_version)"   # wine-11.23, also the source folder's name
+    src_url="$(manifest ntdll.source_url)"
+    src_sha="$(manifest ntdll.source_sha256)"
+    [ "$wine_version" = "$(manifest wine.version)" ] || fail "manifest.json: ntdll.wine_version must equal wine.version"
+    tarball="${WINE_SOURCE:-$CACHE/$wine_version.tar.xz}"
+    mkdir -p "$CACHE"
+    if [ ! -f "$tarball" ]; then
+        echo "downloading $src_url"
+        curl -fL --retry 2 --connect-timeout 15 -o "$tarball.part" "$src_url" && mv "$tarball.part" "$tarball"
+    fi
+    [ "$(sha256 "$tarball")" = "$src_sha" ] || fail "$tarball: wrong checksum (expected $src_sha)"
+
+    # src/ next to build/, as in the build tested in game: the relative source
+    # path ends up in the DLL.
+    wine="$CACHE/wine"
+    stamp="$src_sha $(sha256 "$NTDLL_DIFF")"
+    if [ "$(cat "$wine/stamp" 2>/dev/null)" != "$stamp" ]; then
+        echo "configuring $wine_version (about a minute)"
+        rm -rf "$wine"
+        mkdir -p "$wine/src" "$wine/build"
+        tar -xJf "$tarball" -C "$wine/src"
+        patch -p1 -d "$wine/src/$wine_version" <"$NTDLL_DIFF" >/dev/null || fail "$NTDLL_DIFF doesn't apply to $wine_version"
+        (cd "$wine/build" && "../src/$wine_version/configure" --enable-archs=x86_64 --disable-tests \
+            --without-x --without-freetype --without-wayland --without-vulkan --without-gstreamer \
+            --without-pulse --without-alsa --without-gnutls --without-dbus --without-cups --without-sane \
+            --without-usb --without-v4l2 --without-krb5 --without-netapi --without-opencl --without-pcap \
+            --without-sdl --without-udev --without-capi --without-gphoto --without-pcsclite \
+            --without-fontconfig --without-ffmpeg --without-oss --without-coreaudio --without-opengl \
+            --without-xshm >configure.log 2>&1) || { tail -30 "$wine/build/configure.log" >&2; fail "configuring Wine failed (log: $wine/build/configure.log)"; }
+        echo "$stamp" >"$wine/stamp"
+    fi
+    echo "building $wine_version's ntdll.dll"
+    make -C "$wine/build" -j"$(nproc)" dlls/ntdll/x86_64-windows/ntdll.dll >"$wine/build/make-ntdll.log" 2>&1 \
+        || { tail -30 "$wine/build/make-ntdll.log" >&2; fail "building ntdll.dll failed (log: $wine/build/make-ntdll.log)"; }
+    "$STRIP" -o "$OUT/dlls/ntdll.dll" "$wine/build/dlls/ntdll/x86_64-windows/ntdll.dll"
+    grep -a -F WINE_SKIP_TLS_CALLBACKS "$OUT/dlls/ntdll.dll" >/dev/null || fail "the built ntdll.dll lacks the TLS change"
+}
 
 rm -rf build dist
 mkdir -p "$OUT/dlls" "$OUT/tv" "$OUT/tools" dist
 
-# ncrypt.dll: Wine 11.23's dlls/ncrypt/main.c, unmodified, as a native DLL
-# (the launcher needs NCryptImportKey with EC curve names; Wine 8.3 lacks it).
+build_ntdll
+
+# ncrypt.dll: Wine 11.23's dlls/ncrypt/main.c, unmodified, as a native DLL.
+# Only Wine 8.3 needs it (the launcher uses NCryptImportKey with EC curve
+# names). Kept for Lutris entries that stay on Wine 8.3, and because
+# m3dr-patcher 1.0 refuses a patch without it (so it couldn't update itself).
 "$CC" -O2 -Wall -Wno-format -Wno-missing-prototypes -Isrc/ncrypt/shim -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
     -shared -static-libgcc -s $REPRO -o "$OUT/dlls/ncrypt.dll" \
     src/ncrypt/main.c src/ncrypt/stubs.c src/ncrypt/ncrypt.def -lbcrypt
@@ -30,13 +99,22 @@ mkdir -p "$OUT/dlls" "$OUT/tv" "$OUT/tools" dist
 
 cp tv/reborn_tv_helper.py "$OUT/tv/"
 cp tools/m3dr_tool.py "$OUT/tools/"
-cp manifest.json m3dr-patcher "$OUT/"
+cp m3dr-patcher "$OUT/"
+# The patch's manifest also carries the checksum of the ntdll.dll built here;
+# the patcher checks the DLL against it.
+python3 -c 'import json, sys
+m = json.load(open("manifest.json"))
+m["ntdll"]["sha256"] = sys.argv[1]
+with open(sys.argv[2], "w") as f:
+    json.dump(m, f, indent=2)
+    f.write("\n")' "$(sha256 "$OUT/dlls/ntdll.dll")" "$OUT/manifest.json"
 chmod +x "$OUT/m3dr-patcher" "$OUT/tv/reborn_tv_helper.py" "$OUT/tools/m3dr_tool.py"
 echo "$VERSION" >"$OUT/VERSION"
 
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C build -czf dist/m3dr-linux-patch.tar.gz m3dr-linux-patch
 (cd dist && sha256sum m3dr-linux-patch.tar.gz >m3dr-linux-patch.tar.gz.sha256)
-cp m3dr-patcher dist/
-chmod +x dist/m3dr-patcher
+cp m3dr-patcher macos/m3dr-patcher-macos dist/
+chmod +x dist/m3dr-patcher dist/m3dr-patcher-macos
 echo "built patch $VERSION:"
 ls -l "$OUT/dlls" dist
+sha256sum "$OUT/dlls/ntdll.dll"

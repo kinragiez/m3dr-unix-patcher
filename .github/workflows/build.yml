@@ -16,17 +16,28 @@ jobs:
     container: ubuntu:26.04
     steps:
       - name: Install tools
+        # gcc, make, bison, flex, patch, curl: ntdll.dll is built from the Wine source.
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git gh python3 shellcheck \
-            gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 xz-utils
+            gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 xz-utils \
+            gcc libc6-dev make bison flex patch curl
 
       - uses: actions/checkout@v4
+
+      # The Wine source tarball (about 47 MB) that ntdll.dll is built from.
+      - uses: actions/cache@v4
+        with:
+          path: cache/*.tar.xz
+          key: wine-source-${{ hashFiles('manifest.json') }}
+          restore-keys: wine-source-
 
       - name: Check scripts
         run: |
           bash -n m3dr-patcher
           shellcheck -S error m3dr-patcher
+          bash -n macos/m3dr-patcher-macos
+          shellcheck -S error macos/m3dr-patcher-macos
           sh -n tools/build.sh
           python3 -m py_compile tools/m3dr_tool.py tv/reborn_tv_helper.py
           python3 -c 'import json; json.load(open("manifest.json"))'
@@ -55,5 +66,5 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag \
               --title "m3dr-unix-patcher $GITHUB_REF_NAME" \
-              --notes "Download \`m3dr-patcher\`, make it executable and run it. See the README for details."
+              --notes-file .github/release-notes.md
           fi

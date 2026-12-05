@@ -1,10 +1,17 @@
 {
   "schema": 1,
   "wine": {
-    "name": "wine-8.3-amd64",
-    "version": "wine-8.3",
-    "url": "https://github.com/Kron4ek/Wine-Builds/releases/download/8.3/wine-8.3-amd64.tar.xz",
-    "sha256": "df0ade2cb567ef8c7e593a79b387583df39d286efe4a5c45da36701aa6c7e864"
+    "name": "wine-11.23-amd64-m3dr",
+    "version": "wine-11.23",
+    "url": "https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/wine-11.23-amd64.tar.xz",
+    "sha256": "88e3959f69191ac0931f595b80fdbfce5d1cd72c621bddba3e152d66ca8742c0"
+  },
+  "ntdll": {
+    "wine_version": "wine-11.23",
+    "path": "lib/wine/x86_64-windows/ntdll.dll",
+    "source_url": "https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz",
+    "source_sha256": "b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f",
+    "diff": "src/ntdll/skip-tls-callbacks.diff"
   },
   "dxvk": {
     "version": "v2.6.2",
