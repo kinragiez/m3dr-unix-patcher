@@ -32,7 +32,7 @@ NVIDIA driver), and an internet connection.
    `Match3D Reborn.exe`), and make it executable:
 
    ```bash
-   curl -fLO https://github.com/kinragiez/m3dr-linux-patcher/releases/latest/download/m3dr-patcher
+   curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher
    ```
 
    ```bash
@@ -40,7 +40,7 @@ NVIDIA driver), and an internet connection.
    ```
 
    If you prefer the browser, download `m3dr-patcher` from the
-   [latest release](https://github.com/kinragiez/m3dr-linux-patcher/releases/latest), then
+   [latest release](https://github.com/kinragiez/m3dr-unix-patcher/releases/latest), then
    right-click it > Properties > allow running it as a program.
 
 3. **Run it** from a terminal:
@@ -146,7 +146,7 @@ part to include your latest session.
 
 1. Run `./m3dr-patcher check` and read the ✗ lines. Most of them say what to do.
 2. If that doesn't help, run `./m3dr-patcher report` and
-   [open an issue](https://github.com/kinragiez/m3dr-linux-patcher/issues) with the report
+   [open an issue](https://github.com/kinragiez/m3dr-unix-patcher/issues) with the report
    attached. **Look through the report first.** It can contain your Reborn user name, room names
    and folder names.
 
@@ -212,11 +212,11 @@ curl -fsSL https://claude.ai/install.sh | bash
 **Start it in a copy of this repository:**
 
 ```bash
-git clone https://github.com/kinragiez/m3dr-linux-patcher.git
+git clone https://github.com/kinragiez/m3dr-unix-patcher.git
 ```
 
 ```bash
-cd m3dr-linux-patcher && claude
+cd m3dr-unix-patcher && claude
 ```
 
 Claude Code asks before it runs commands or changes files. Example requests:

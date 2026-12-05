@@ -3,7 +3,7 @@
 # Linux patches up to date, and checks that everything still works after the
 # game updates itself.
 #
-#   https://github.com/kinragiez/m3dr-linux-patcher
+#   https://github.com/kinragiez/m3dr-unix-patcher
 #
 # Put this file in the Match3D Reborn folder (next to "Match3D Reborn.exe")
 # and run it:   ./m3dr-patcher            (or: bash m3dr-patcher)
@@ -12,7 +12,7 @@
 set -uo pipefail
 
 PATCHER_VERSION="1.0.0"
-REPO="kinragiez/m3dr-linux-patcher"
+REPO="kinragiez/m3dr-unix-patcher"
 SITE="https://match3d.top/download"
 ISSUES="https://github.com/$REPO/issues"
 LATEST="https://github.com/$REPO/releases/latest/download"

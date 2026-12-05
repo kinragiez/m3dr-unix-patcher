@@ -213,7 +213,7 @@ def lutris_add(args):
     configpath = f"{SLUG}-{ts}"
     os.makedirs(args.games, exist_ok=True)
     header = [f"# Written by m3dr-linux-patcher {args.patcher_version} "
-              "(https://github.com/kinragiez/m3dr-linux-patcher)."]
+              "(https://github.com/kinragiez/m3dr-unix-patcher)."]
     with open(os.path.join(args.games, f"{configpath}.yml"), "w", encoding="utf-8") as f:
         f.write("\n".join(header + yaml_dump(lutris_config(args))) + "\n")
     shutil.copy2(args.db, f"{args.db}.m3dr-backup-{ts}")

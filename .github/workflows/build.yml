@@ -54,6 +54,6 @@ jobs:
             echo "release $GITHUB_REF_NAME already exists; not replacing its files"
           else
             gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag \
-              --title "m3dr-linux-patcher $GITHUB_REF_NAME" \
+              --title "m3dr-unix-patcher $GITHUB_REF_NAME" \
               --notes "Download \`m3dr-patcher\`, make it executable and run it. See the README for details."
           fi
