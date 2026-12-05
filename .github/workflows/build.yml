@@ -11,12 +11,17 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
+    # The DLLs need MinGW-w64 12 or newer (mfmediaengine.h); Ubuntu 26.04 has 13.
+    container: ubuntu:26.04
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 shellcheck
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git gh python3 shellcheck \
+            gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 xz-utils
+
+      - uses: actions/checkout@v4
 
       - name: Check scripts
         run: |
@@ -45,10 +50,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release $GITHUB_REF_NAME already exists; not replacing its files"
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --verify-tag \
               --title "m3dr-linux-patcher $GITHUB_REF_NAME" \
               --notes "Download \`m3dr-patcher\`, make it executable and run it. See the README for details."
           fi

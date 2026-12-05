@@ -233,8 +233,9 @@ on your computer, but check what you paste into issues or share elsewhere.
 
 ## Building the patch
 
-You need the MinGW-w64 cross compiler (`gcc-mingw-w64-x86-64` on Debian/Ubuntu,
-`mingw64-gcc` on Fedora, `mingw-w64-gcc` on Arch) and Python 3.
+You need the MinGW-w64 cross compiler, version 12 or newer (`gcc-mingw-w64-x86-64` on
+Debian/Ubuntu, `mingw64-gcc` on Fedora, `mingw-w64-gcc` on Arch), and Python 3. Ubuntu 24.04's
+MinGW-w64 11 is too old: it lacks `mfmediaengine.h`.
 
 ```bash
 sh tools/build.sh
