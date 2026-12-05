@@ -1,4 +1,4 @@
-# Match3D Reborn Linux Patcher
+# Match3D Reborn Unix Patcher
 
 `m3dr-patcher` sets up [Match3D Reborn](https://match3d.top/) on Linux through
 [Lutris](https://lutris.net/), with the fixes the game needs under Wine:
