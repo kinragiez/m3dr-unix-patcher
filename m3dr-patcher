@@ -1,0 +1,1034 @@
+#!/usr/bin/env bash
+# m3dr-patcher: sets up Match3D Reborn on Linux through Lutris, keeps its
+# Linux patches up to date, and checks that everything still works after the
+# game updates itself.
+#
+#   https://github.com/kinragiez/m3dr-linux-patcher
+#
+# Put this file in the Match3D Reborn folder (next to "Match3D Reborn.exe")
+# and run it:   ./m3dr-patcher            (or: bash m3dr-patcher)
+# Run "./m3dr-patcher help" for the commands and options.
+
+set -uo pipefail
+
+PATCHER_VERSION="1.0.0"
+REPO="kinragiez/m3dr-linux-patcher"
+SITE="https://match3d.top/download"
+ISSUES="https://github.com/$REPO/issues"
+LATEST="https://github.com/$REPO/releases/latest/download"
+BUNDLE="m3dr-linux-patch.tar.gz"
+GAME_EXE="Match3D Reborn.exe"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+M3DR_HOME="${M3DR_HOME:-$DATA_HOME/m3dr-linux-patcher}"
+FLATPAK_ID="net.lutris.Lutris"
+
+SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+SELF_DIR="$(dirname "$SELF")"
+ORIG_ARGS=("$@")
+
+CMD="" GAME_DIR="" PREFIX="" PATCH_SRC="" WINE_TARBALL="" LUTRIS_KIND="" ASSUME_YES=0 OFFLINE=0
+PROBLEMS=0 WARNINGS=0 PATCH="" TMP=""
+
+# ------------------------------------------------------------------ output --
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    B=$'\e[1m' RED=$'\e[31m' GRN=$'\e[32m' YEL=$'\e[33m' CYN=$'\e[36m' N=$'\e[0m'
+else
+    B="" RED="" GRN="" YEL="" CYN="" N=""
+fi
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n%s==> %s%s\n' "$B$CYN" "$*" "$N"; }
+ok()   { printf '  %s✓%s %s\n' "$GRN" "$N" "$*"; }
+info() { printf '  - %s\n' "$*"; }
+warn() { printf '  %s!%s %s\n' "$YEL" "$N" "$*"; WARNINGS=$((WARNINGS + 1)); }
+bad()  { printf '  %s✗%s %s\n' "$RED" "$N" "$*"; PROBLEMS=$((PROBLEMS + 1)); }
+die()  { printf '\n%sError:%s %s\n' "$RED" "$N" "$*" >&2; exit 1; }
+
+# ask "Question?" [y|n]: returns 0 for yes. --yes takes the default.
+ask() {
+    local q="$1" def="${2:-y}" hint ans
+    [ "$def" = y ] && hint="[Y/n]" || hint="[y/N]"
+    if [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ]; then
+        printf '%s %s %s\n' "$q" "$hint" "$def"
+        [ "$def" = y ]
+        return
+    fi
+    read -r -p "$q $hint " ans </dev/tty || ans=""
+    case "${ans:-$def}" in [Yy]*) return 0 ;; *) return 1 ;; esac
+}
+
+# input "Prompt" default: prints the answer (the prompt goes to the terminal).
+input() {
+    local ans
+    if [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ]; then printf '%s\n' "$2"; return; fi
+    read -r -p "$1 [$2] " ans </dev/tty >/dev/tty 2>&1 || ans=""
+    printf '%s\n' "${ans:-$2}"
+}
+
+# choose "Prompt" default "option 1" "option 2" ...: prints the number picked.
+choose() {
+    local prompt="$1" def="$2" i=1 ans
+    shift 2
+    for opt in "$@"; do printf '    %d) %s\n' "$i" "$opt" >/dev/tty 2>/dev/null || printf '    %d) %s\n' "$i" "$opt" >&2; i=$((i + 1)); done
+    if [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ]; then printf '%s\n' "$def"; return; fi
+    while :; do
+        read -r -p "$prompt [$def] " ans </dev/tty >/dev/tty 2>&1 || ans=""
+        ans="${ans:-$def}"
+        case "$ans" in *[!0-9]* | "") ;; *) [ "$ans" -ge 1 ] && [ "$ans" -le $# ] && { printf '%s\n' "$ans"; return; } ;; esac
+    done
+}
+
+usage() {
+    cat <<EOF
+m3dr-patcher $PATCHER_VERSION: Match3D Reborn on Linux, through Lutris.
+
+Usage: m3dr-patcher [command] [options]
+
+Commands:
+  (none)      install if Match3D Reborn isn't in Lutris yet, otherwise check it
+  install     set everything up: Lutris, Wine 8.3, the Wine prefix, the patches
+              and the Lutris entry
+  check       check the setup and whether the current game build still matches
+              the patches (nothing is changed)
+  update      download the newest patch and apply it to every Match3D Reborn
+              entry in Lutris, then check
+  uninstall   remove what the patcher added (asks about each part)
+  report      collect logs into a .tar.gz for a bug report
+  help        show this help
+
+Options:
+  --game-dir DIR      the Match3D Reborn folder (default: this file's folder,
+                      then the current folder)
+  --prefix DIR        Wine prefix for a new install
+                      (default: ~/Games/match3d-reborn-prefix)
+  --lutris KIND       native or flatpak (default: whichever is installed)
+  --patch-dir PATH    use a local patch folder or .tar.gz instead of
+                      downloading the newest release
+  --wine-tarball FILE use a local wine-8.3-amd64.tar.xz instead of downloading
+  --offline           don't download anything; use what was downloaded before
+  -y, --yes           answer every question with its default
+  --version           print the version
+
+Game download: $SITE    Bugs: $ISSUES
+EOF
+}
+
+# ------------------------------------------------------------ small helpers --
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
+trap cleanup EXIT
+
+tmpdir() { [ -n "$TMP" ] || TMP="$(mktemp -d "${TMPDIR:-/tmp}/m3dr.XXXXXX")"; }
+
+# fetch URL FILE [quiet]
+fetch() {
+    local url="$1" out="$2" quiet="${3:-}"
+    [ -t 2 ] || quiet=1  # no progress bar when the output goes to a file
+    if have curl; then
+        if [ -n "$quiet" ]; then curl -fsSL --retry 2 --connect-timeout 15 -o "$out" "$url"
+        else curl -fL --retry 2 --connect-timeout 15 --progress-bar -o "$out" "$url"; fi
+    elif have wget; then
+        if [ -n "$quiet" ]; then wget -q -O "$out" "$url"; else wget -q --show-progress -O "$out" "$url"; fi
+    else
+        python3 -c 'import sys, shutil, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=60) as r, open(sys.argv[2], "wb") as f: shutil.copyfileobj(r, f)' "$url" "$out"
+    fi
+}
+
+sha256() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# The Python half of the patcher: from the patch, else the last download,
+# else a source checkout next to this file.
+tool() {
+    local t
+    for t in "${PATCH:+$PATCH/tools/m3dr_tool.py}" "$M3DR_HOME/patch/tools/m3dr_tool.py" "$SELF_DIR/tools/m3dr_tool.py"; do
+        [ -n "$t" ] && [ -f "$t" ] && { python3 "$t" "$@"; return; }
+    done
+    die "the patcher's helper (m3dr_tool.py) is missing; run m3dr-patcher without --offline once"
+}
+
+json_get() {  # json_get FILE key.subkey
+    python3 -c 'import json, sys
+v = json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."): v = v[k]
+print(v)' "$1" "$2"
+}
+
+run_root() {  # run_root CMD...: shows the command, asks, runs it with sudo
+    local cmd=("$@")
+    [ "$(id -u)" = 0 ] || { have sudo && cmd=(sudo "$@") || { warn "run this as root: $*"; return 1; }; }
+    say "  Command: ${cmd[*]}"
+    ask "  Run it now?" y || return 1
+    "${cmd[@]}"
+}
+
+# ------------------------------------------------------- package managers --
+
+PM=""
+detect_pm() {
+    if [ -e /run/ostree-booted ] || grep -qiE '^ID=("?)(steamos|bazzite)' /etc/os-release 2>/dev/null; then
+        PM="immutable"; return
+    fi
+    for p in apt-get dnf pacman zypper xbps-install eopkg; do have "$p" && { PM="$p"; return; }; done
+    PM="unknown"
+}
+
+# pkgs ITEM: this distro's package names for a dependency
+pkgs() {
+    case "$PM:$1" in
+        apt-get:python3) echo python3 ;;
+        apt-get:ffmpeg) echo ffmpeg ;;
+        apt-get:gstreamer) echo gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ;;
+        apt-get:vulkan) echo libvulkan1 mesa-vulkan-drivers ;;
+        apt-get:tools) echo curl xz-utils tar ;;
+        apt-get:lutris) echo lutris ;;
+        dnf:python3) echo python3 ;;
+        dnf:ffmpeg) echo ffmpeg-free ;;
+        dnf:gstreamer) echo gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav gstreamer1-plugin-openh264 ;;
+        dnf:vulkan) echo vulkan-loader mesa-vulkan-drivers ;;
+        dnf:tools) echo curl xz tar ;;
+        dnf:lutris) echo lutris ;;
+        pacman:python3) echo python ;;
+        pacman:ffmpeg) echo ffmpeg ;;
+        pacman:gstreamer) echo gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav ;;
+        pacman:vulkan) echo vulkan-icd-loader ;;
+        pacman:tools) echo curl xz tar ;;
+        pacman:lutris) echo lutris ;;
+        zypper:python3) echo python3 ;;
+        zypper:ffmpeg) echo ffmpeg ;;
+        zypper:gstreamer) echo gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-libav ;;
+        zypper:vulkan) echo libvulkan1 ;;
+        zypper:tools) echo curl xz tar ;;
+        zypper:lutris) echo lutris ;;
+        xbps-install:python3) echo python3 ;;
+        xbps-install:ffmpeg) echo ffmpeg ;;
+        xbps-install:gstreamer) echo gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1 gst-libav ;;
+        xbps-install:vulkan) echo vulkan-loader ;;
+        xbps-install:tools) echo curl xz tar ;;
+        xbps-install:lutris) echo lutris ;;
+        eopkg:python3) echo python3 ;;
+        eopkg:ffmpeg) echo ffmpeg ;;
+        eopkg:gstreamer) echo gstreamer-1.0-plugins-base gstreamer-1.0-plugins-good gstreamer-1.0-plugins-bad gstreamer-1.0-libav ;;
+        eopkg:vulkan) echo vulkan ;;
+        eopkg:tools) echo curl xz tar ;;
+        eopkg:lutris) echo lutris ;;
+    esac
+}
+
+pm_install() {  # pm_install PKG...
+    [ $# -gt 0 ] || return 0
+    case "$PM" in
+        apt-get) run_root sh -c "apt-get update && apt-get install -y $*" ;;
+        dnf) run_root dnf install -y "$@" ;;
+        pacman) run_root pacman -S --needed "$@" ;;
+        zypper) run_root zypper install "$@" ;;
+        xbps-install) run_root xbps-install -S "$@" ;;
+        eopkg) run_root eopkg install "$@" ;;
+        *) warn "install these with your package manager: $*"; return 1 ;;
+    esac
+}
+
+# --------------------------------------------------------------- the patch --
+
+# Puts the patch files in $PATCH: a local folder/tarball (--patch-dir), the
+# newest GitHub release, or (offline) the one downloaded before.
+get_patch() {
+    step "Getting the patch files"
+    tmpdir
+    if [ -n "$PATCH_SRC" ]; then
+        if [ -d "$PATCH_SRC" ]; then PATCH="$(cd "$PATCH_SRC" && pwd)"
+        elif [ -f "$PATCH_SRC" ]; then
+            mkdir -p "$TMP/patch" && tar -xzf "$PATCH_SRC" -C "$TMP/patch" --strip-components=1 || die "can't unpack $PATCH_SRC"
+            PATCH="$TMP/patch"
+        else die "no such patch folder or file: $PATCH_SRC"; fi
+        ok "using the local patch in $PATCH_SRC ($(cat "$PATCH/VERSION" 2>/dev/null || echo "no VERSION file"))"
+    else
+        local cur="$M3DR_HOME/patch" want got
+        mkdir -p "$M3DR_HOME"
+        if [ "$OFFLINE" = 1 ] || ! fetch "$LATEST/$BUNDLE.sha256" "$TMP/sum" quiet; then
+            [ -f "$cur/VERSION" ] || die "can't download the patch from GitHub (no network?) and none was downloaded before."
+            [ "$OFFLINE" = 1 ] || warn "couldn't reach GitHub, so using the patch downloaded before"
+            PATCH="$cur"
+        else
+            want="$(cut -d' ' -f1 "$TMP/sum")"
+            if [ -f "$cur/VERSION" ] && [ "$(cat "$M3DR_HOME/bundle.sha256" 2>/dev/null)" = "$want" ]; then
+                PATCH="$cur"
+            else
+                info "downloading the newest patch from github.com/$REPO"
+                fetch "$LATEST/$BUNDLE" "$TMP/$BUNDLE" || die "download failed: $LATEST/$BUNDLE"
+                got="$(sha256 "$TMP/$BUNDLE")"
+                [ "$got" = "$want" ] || die "the downloaded patch is damaged (checksum $got, expected $want). Try again."
+                rm -rf "$cur.new" && mkdir -p "$cur.new" && tar -xzf "$TMP/$BUNDLE" -C "$cur.new" --strip-components=1 \
+                    || die "can't unpack the patch"
+                rm -rf "$cur" && mv "$cur.new" "$cur" && printf '%s\n' "$want" >"$M3DR_HOME/bundle.sha256"
+                PATCH="$cur"
+            fi
+        fi
+        ok "patch $(cat "$PATCH/VERSION") ready"
+    fi
+    for f in VERSION manifest.json dlls/ncrypt.dll dlls/rebornmf.dll tv/reborn_tv_helper.py tools/m3dr_tool.py; do
+        [ -f "$PATCH/$f" ] || die "the patch is incomplete: $f is missing"
+    done
+    WINE_NAME="$(json_get "$PATCH/manifest.json" wine.name)"
+    WINE_VERSION="$(json_get "$PATCH/manifest.json" wine.version)"
+    WINE_URL="$(json_get "$PATCH/manifest.json" wine.url)"
+    WINE_SHA="$(json_get "$PATCH/manifest.json" wine.sha256)"
+    DXVK_VERSION="$(json_get "$PATCH/manifest.json" dxvk.version)"
+    DXVK_URL="$(json_get "$PATCH/manifest.json" dxvk.url)"
+    DXVK_SHA="$(json_get "$PATCH/manifest.json" dxvk.sha256)"
+    self_update
+}
+
+# Offers to replace this script with the newer one from the patch.
+self_update() {
+    local newer="$PATCH/m3dr-patcher" v
+    [ -f "$newer" ] || return 0
+    v="$(sed -n 's/^PATCHER_VERSION="\(.*\)"/\1/p' "$newer" | head -1)"
+    [ -n "$v" ] && [ "$(tool vercmp "$v" "$PATCHER_VERSION")" = 1 ] || return 0
+    if [ -w "$SELF" ] && ask "A newer m3dr-patcher ($v) came with the patch. Update this one ($PATCHER_VERSION) and restart?" y; then
+        cp "$newer" "$SELF.new" && chmod +x "$SELF.new" && mv "$SELF.new" "$SELF" || die "couldn't update $SELF"
+        say "Restarting with m3dr-patcher $v..."
+        exec "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+    fi
+}
+
+# ---------------------------------------------------------------- the game --
+
+is_game_dir() { [ -f "$1/$GAME_EXE" ]; }
+
+find_game_dir() {
+    if [ -n "$GAME_DIR" ]; then
+        is_game_dir "$GAME_DIR" || die "\"$GAME_EXE\" isn't in $GAME_DIR"
+        GAME_DIR="$(cd "$GAME_DIR" && pwd -P)"; return 0
+    fi
+    local d
+    for d in "$SELF_DIR" "$PWD"; do
+        is_game_dir "$d" && { GAME_DIR="$(cd "$d" && pwd -P)"; return 0; }
+    done
+    return 1
+}
+
+# Lists ZIP files in the usual places that contain the game.
+find_game_zips() {
+    local dirs=("$PWD" "$SELF_DIR")
+    have xdg-user-dir && dirs+=("$(xdg-user-dir DOWNLOAD 2>/dev/null)")
+    dirs+=("$HOME/Downloads")
+    python3 - "${dirs[@]}" <<'EOF'
+import os, sys, zipfile
+seen = set()
+for d in sys.argv[1:]:
+    if not d or not os.path.isdir(d):
+        continue
+    for name in sorted(os.listdir(d)):
+        path = os.path.realpath(os.path.join(d, name))
+        if not name.lower().endswith(".zip") or path in seen:
+            continue
+        seen.add(path)
+        try:
+            if any(n.endswith("Match3D Reborn.exe") for n in zipfile.ZipFile(path).namelist()):
+                print(path)
+        except (OSError, zipfile.BadZipFile):
+            pass
+EOF
+}
+
+extract_game_zip() {  # extract_game_zip ZIP DEST: prints the folder with the exe
+    python3 - "$1" "$2" <<'EOF'
+import os, sys, zipfile
+zf, dest = zipfile.ZipFile(sys.argv[1]), sys.argv[2]
+exe = next(n for n in zf.namelist() if n.endswith("Match3D Reborn.exe"))
+top = exe[: -len("Match3D Reborn.exe")]          # folder inside the ZIP, maybe ""
+os.makedirs(dest, exist_ok=True)
+for info in zf.infolist():
+    if not info.filename.startswith(top) or info.filename == top:
+        continue
+    rel = info.filename[len(top):]
+    target = os.path.realpath(os.path.join(dest, rel))
+    if not target.startswith(os.path.realpath(dest) + os.sep):
+        continue                                   # skip unsafe paths
+    if info.is_dir():
+        os.makedirs(target, exist_ok=True)
+    else:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info) as src, open(target, "wb") as out:
+            while chunk := src.read(1 << 20):
+                out.write(chunk)
+print(dest)
+EOF
+}
+
+# Helps the user get the game when it isn't next to the patcher.
+get_game() {
+    step "Getting Match3D Reborn"
+    say "  The patcher needs the Windows client of Match3D Reborn. On the developer's"
+    say "  website, click \"Download for Windows\" (a ZIP): $B$SITE$N"
+    say "  You don't need to extract it; the patcher does that."
+    local zips zip dest folder
+    zips="$(find_game_zips)"
+    if [ -z "$zips" ]; then
+        if have xdg-open && ask "  Open the website in your browser now?" y; then
+            xdg-open "$SITE" >/dev/null 2>&1 &
+        fi
+        while [ -z "$zips" ]; do
+            say ""
+            say "  When the download has finished, press Enter. If you already extracted"
+            say "  it, type the folder that contains \"$GAME_EXE\" instead."
+            [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ] && die "Match3D Reborn not found. Download it from $SITE, then run: m3dr-patcher --game-dir FOLDER"
+            read -r -p "  Folder (or Enter to look for the ZIP, q to quit): " folder </dev/tty || folder=q
+            case "$folder" in
+                q | Q) exit 1 ;;
+                "") zips="$(find_game_zips)"; [ -n "$zips" ] || warn "no ZIP with \"$GAME_EXE\" in ~/Downloads yet" ;;
+                *) folder="${folder/#\~/$HOME}"
+                   if is_game_dir "$folder"; then GAME_DIR="$(cd "$folder" && pwd -P)"; break
+                   else warn "\"$GAME_EXE\" isn't in $folder"; fi ;;
+            esac
+        done
+    fi
+    if [ -z "$GAME_DIR" ]; then
+        zip="$(printf '%s\n' "$zips" | head -1)"
+        ok "found $zip"
+        dest="$(input "  Extract it to which folder?" "$HOME/Games/Match3D-Reborn")"
+        dest="${dest/#\~/$HOME}"
+        if is_game_dir "$dest"; then
+            ok "$dest already has the game; using it"
+        else
+            info "extracting (this takes a minute)..."
+            extract_game_zip "$zip" "$dest" >/dev/null || die "couldn't extract $zip"
+        fi
+        GAME_DIR="$(cd "$dest" && pwd -P)"
+    fi
+    is_game_dir "$GAME_DIR" || die "\"$GAME_EXE\" isn't in $GAME_DIR"
+    if [ "$SELF_DIR" != "$GAME_DIR" ] && [ -r "$SELF" ] && cp "$SELF" "$GAME_DIR/m3dr-patcher" 2>/dev/null; then
+        chmod +x "$GAME_DIR/m3dr-patcher"
+        info "copied the patcher to $GAME_DIR/m3dr-patcher for later checks"
+    fi
+    ok "Match3D Reborn is in $GAME_DIR"
+}
+
+# ------------------------------------------------------------------ Lutris --
+
+LUTRIS_CMD=()
+detect_lutris() {
+    LUTRIS_CMD=()
+    local want="$LUTRIS_KIND"
+    if { [ -z "$want" ] || [ "$want" = native ]; } && have lutris; then
+        LUTRIS_KIND=native LUTRIS_CMD=(lutris)
+    elif { [ -z "$want" ] || [ "$want" = flatpak ]; } && have flatpak && flatpak info "$FLATPAK_ID" >/dev/null 2>&1; then
+        LUTRIS_KIND=flatpak LUTRIS_CMD=(flatpak run "$FLATPAK_ID")
+    else
+        return 1
+    fi
+    eval "$(tool lutris-paths --kind "$LUTRIS_KIND")"
+}
+
+lutris_version() {
+    if [ "$LUTRIS_KIND" = flatpak ]; then flatpak info "$FLATPAK_ID" 2>/dev/null | awk '/Version:/ {print $2; exit}'
+    else lutris --version 2>/dev/null | tail -1 | sed 's/^lutris-//'; fi
+}
+
+lutris_running() { pgrep -f '(^|/)lutris( |$)|net\.lutris\.Lutris' >/dev/null 2>&1; }
+
+install_lutris() {
+    step "Installing Lutris"
+    say "  Lutris isn't installed. It runs Windows games on Linux and keeps the"
+    say "  game's settings; the patcher sets Match3D Reborn up in it."
+    local opts=() pick
+    if [ "$PM" != immutable ] && [ "$PM" != unknown ]; then opts+=("Install it with your package manager ($PM)"); fi
+    opts+=("Install it from Flathub (Flatpak)" "I'll install it myself (opens https://lutris.net/downloads/)")
+    pick="$(choose "  Choose" 1 "${opts[@]}")"
+    case "${opts[$((pick - 1))]}" in
+        *"package manager"*) pm_install $(pkgs lutris) || die "Lutris wasn't installed" ;;
+        *Flathub*)
+            have flatpak || { pm_install flatpak || die "install flatpak first"; }
+            flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
+                && flatpak install --user -y flathub "$FLATPAK_ID" || die "Lutris wasn't installed from Flathub"
+            LUTRIS_KIND=flatpak ;;
+        *)
+            have xdg-open && xdg-open https://lutris.net/downloads/ >/dev/null 2>&1 &
+            say "  Install Lutris, then press Enter."
+            [ -r /dev/tty ] && read -r _ </dev/tty ;;
+    esac
+    detect_lutris || die "Lutris still isn't found. Install it and run the patcher again."
+}
+
+ensure_lutris() {
+    step "Checking Lutris"
+    if ! detect_lutris; then
+        [ "$CMD" = install ] || { bad "Lutris isn't installed"; return 1; }
+        install_lutris
+    fi
+    local v; v="$(lutris_version)"
+    ok "Lutris ${v:-?} ($LUTRIS_KIND)"
+    if [ -n "$v" ] && [ "$(tool vercmp "$v" 0.5.12)" = -1 ]; then
+        warn "Lutris $v is old; 0.5.12 or newer is recommended"
+    fi
+    if [ ! -f "$LUTRIS_DB" ]; then
+        info "setting up Lutris's game list for the first time"
+        "${LUTRIS_CMD[@]}" --list-games >/dev/null 2>&1 || true
+        [ -f "$LUTRIS_DB" ] || { bad "Lutris's game list ($LUTRIS_DB) doesn't exist. Start Lutris once, close it, and run the patcher again."; return 1; }
+    fi
+}
+
+ENTRIES="[]"
+find_entries() { ENTRIES="$(tool lutris-find --db "$LUTRIS_DB" --games "$LUTRIS_GAMES" --game-dir "${GAME_DIR:-}")"; }
+entry_count() { python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$ENTRIES"; }
+# entry_list same|other: "name (id N): folder" for entries in / not in GAME_DIR
+entry_list() {
+    python3 -c 'import json, os, sys
+for e in json.loads(sys.argv[1]):
+    if e.get("same_dir") == (sys.argv[2] == "same"):
+        print("%s (id %s): %s" % (e["name"], e["id"], os.path.dirname(e.get("exe") or "") or "?"))' "$ENTRIES" "$1"
+}
+# entry_field INDEX FIELD
+entry_field() { python3 -c 'import json, sys; print(json.loads(sys.argv[1])[int(sys.argv[2])].get(sys.argv[3], ""))' "$ENTRIES" "$1" "$2"; }
+
+# ------------------------------------------------------------ dependencies --
+
+any_file() {  # any_file PATH...: true when any of them exists (unmatched globs stay literal)
+    local f
+    for f in "$@"; do [ -e "$f" ] && return 0; done
+    return 1
+}
+have_ldconfig() { have ldconfig || [ -x /sbin/ldconfig ] || [ -x /usr/sbin/ldconfig ]; }
+ldconfig_list() { { have ldconfig && ldconfig -p || { [ -x /sbin/ldconfig ] && /sbin/ldconfig -p; } || /usr/sbin/ldconfig -p; } 2>/dev/null; }
+
+GST_DIRS=(/usr/lib/x86_64-linux-gnu/gstreamer-1.0 /usr/lib64/gstreamer-1.0 /usr/lib/gstreamer-1.0)
+gst_has() {  # gst_has PLUGIN_FILE...: true when any of them exists
+    local d f
+    for d in "${GST_DIRS[@]}"; do for f in "$@"; do [ -e "$d/$f" ] && return 0; done; done
+    return 1
+}
+
+check_deps() {
+    step "Checking what the game needs"
+    local missing=() fix=()
+    have python3 && ok "python3 (patcher, TV download helper)" || { bad "python3 is missing"; missing+=(python3); }
+    if have ffmpeg; then ok "ffmpeg (TV download helper)"
+    else bad "ffmpeg is missing: TVs won't play links"; missing+=(ffmpeg); fi
+    if [ "$LUTRIS_KIND" = flatpak ]; then
+        ok "GStreamer and Vulkan come with the Lutris Flatpak"
+    else
+        local gst_missing=()
+        # What Wine 8.3's winegstreamer needs to play the game's MP4 (H.264/AAC)
+        # videos: decodebin + appsink (base), the MP4 demuxer (good) and a
+        # decoder (libav, or openh264 on distros without libav).
+        gst_has libgstplayback.so && gst_has libgstapp.so && gst_has libgsttypefindfunctions.so \
+            && gst_has libgstvideoconvertscale.so libgstvideoconvert.so || gst_missing+=("base")
+        gst_has libgstisomp4.so || gst_missing+=("good")
+        gst_has libgstlibav.so libgstopenh264.so || gst_missing+=("H.264 decoder: libav or openh264")
+        if [ ${#gst_missing[@]} = 0 ]; then ok "GStreamer plugins for MP4 video (login video, TVs)"
+        else bad "GStreamer plugins missing (${gst_missing[*]}): videos stay black"; missing+=(gstreamer); fi
+        if any_file /usr/lib*/libvulkan.so.1 /usr/lib/*/libvulkan.so.1 \
+            || { have_ldconfig && ldconfig_list | grep 'libvulkan\.so\.1' >/dev/null; }; then
+            if any_file /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json /run/opengl-driver/share/vulkan/icd.d/*.json; then
+                ok "Vulkan (DXVK draws the game with it)"
+            else
+                bad "no Vulkan GPU driver found: install Mesa's Vulkan drivers (AMD/Intel) or the NVIDIA driver"
+            fi
+        else bad "the Vulkan loader (libvulkan.so.1) is missing"; missing+=(vulkan); fi
+    fi
+    have tar && have xz && ok "tar and xz" || { bad "tar or xz is missing"; missing+=(tools); }
+    have curl || have wget || warn "neither curl nor wget is installed; downloads use Python instead"
+    [ ${#missing[@]} = 0 ] && return 0
+    local m
+    for m in "${missing[@]}"; do fix+=($(pkgs "$m")); done
+    if [ ${#fix[@]} -gt 0 ] && [ "$CMD" != check ]; then
+        say "  Missing packages for this system: ${fix[*]}"
+        [ "$PM" = dnf ] && info "Fedora: full H.264/AAC support may need RPM Fusion (ffmpeg, gstreamer1-libav)"
+        if pm_install "${fix[@]}"; then
+            PROBLEMS=$((PROBLEMS - ${#missing[@]})); [ "$PROBLEMS" -ge 0 ] || PROBLEMS=0
+            ok "installed: ${fix[*]}"
+        fi
+    elif [ ${#fix[@]} -gt 0 ]; then
+        info "install them with: $PM ${fix[*]}  (or run: m3dr-patcher update)"
+    else
+        info "install the missing parts with your package manager (names differ per distro)"
+    fi
+}
+
+# ------------------------------------------------------------------- Wine --
+
+ensure_wine() {
+    step "Checking Wine $WINE_VERSION"
+    local dir="$LUTRIS_WINE_DIR/$WINE_NAME" tarball
+    if [ -x "$dir/bin/wine" ] && [ "$("$dir/bin/wine" --version 2>/dev/null)" = "$WINE_VERSION" ]; then
+        ok "$WINE_NAME is installed in Lutris"
+        return 0
+    fi
+    info "Match3D Reborn needs Wine 8.3: on current Wine and Proton the game freezes at startup"
+    info "(Wine 8.1 to 8.3 don't run the TLS callbacks of DLLs; the game's anti-tamper relies on that)"
+    tmpdir
+    if [ -n "$WINE_TARBALL" ]; then tarball="$WINE_TARBALL"
+    else
+        [ "$OFFLINE" = 1 ] && die "Wine 8.3 isn't installed and --offline was given"
+        info "downloading $WINE_NAME (58 MB) from $WINE_URL"
+        tarball="$TMP/$WINE_NAME.tar.xz"
+        fetch "$WINE_URL" "$tarball" || die "Wine download failed"
+    fi
+    [ "$(sha256 "$tarball")" = "$WINE_SHA" ] || die "the Wine download is damaged or a different build (checksum mismatch)"
+    mkdir -p "$LUTRIS_WINE_DIR" && rm -rf "$dir" && tar -xJf "$tarball" -C "$LUTRIS_WINE_DIR" || die "couldn't unpack Wine"
+    [ "$("$dir/bin/wine" --version 2>/dev/null)" = "$WINE_VERSION" ] || die "Wine was unpacked but doesn't run ($dir/bin/wine)"
+    ok "$WINE_NAME installed in $dir"
+}
+
+# Lutris normally downloads DXVK itself, but only the versions it currently
+# ships. The TV picture bridge was tested with one DXVK version, so the game
+# config pins it and the patcher puts it where Lutris looks for it.
+ensure_dxvk() {
+    local dir="$LUTRIS_RUNTIME/dxvk/$DXVK_VERSION" tarball
+    if [ -f "$dir/x64/d3d11.dll" ] && [ -f "$dir/x64/dxgi.dll" ]; then
+        ok "DXVK $DXVK_VERSION is in Lutris"
+        return 0
+    fi
+    [ "$OFFLINE" = 1 ] && { warn "DXVK $DXVK_VERSION isn't in Lutris and --offline was given"; return 0; }
+    tmpdir
+    info "downloading DXVK $DXVK_VERSION (10 MB) from $DXVK_URL"
+    tarball="$TMP/dxvk.tar.gz"
+    fetch "$DXVK_URL" "$tarball" || die "DXVK download failed"
+    [ "$(sha256 "$tarball")" = "$DXVK_SHA" ] || die "the DXVK download is damaged or a different build (checksum mismatch)"
+    rm -rf "$TMP/dxvk" && mkdir -p "$TMP/dxvk" && tar -xzf "$tarball" -C "$TMP/dxvk" || die "couldn't unpack DXVK"
+    local top; top="$(find "$TMP/dxvk" -mindepth 1 -maxdepth 1 -type d | head -1)"
+    [ -f "$top/x64/d3d11.dll" ] || die "the DXVK archive doesn't look right"
+    mkdir -p "$LUTRIS_RUNTIME/dxvk" && rm -rf "$dir" && mv "$top" "$dir" || die "couldn't install DXVK into $dir"
+    ok "DXVK $DXVK_VERSION installed in $dir"
+}
+
+# ------------------------------------------------------------ Wine prefix --
+
+wine_in() {  # wine_in WINE_BIN PREFIX ARGS...
+    local bin="$1" pfx="$2"; shift 2
+    WINEPREFIX="$pfx" WINEARCH=win64 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" "$bin" "$@"
+}
+
+helper_command() {
+    local py; py="$(command -v python3)"
+    if [ "$LUTRIS_KIND" = flatpak ]; then
+        # The game runs inside the Flatpak sandbox; run the helper on the host,
+        # where python3 and ffmpeg are.
+        printf 'Z:\\usr\\bin\\flatpak-spawn --host python3 "%s"' "$M3DR_HOME/tv/reborn_tv_helper.py"
+    else
+        printf 'Z:%s "%s"' "${py//\//\\}" "$M3DR_HOME/tv/reborn_tv_helper.py"
+    fi
+}
+
+# Maps a drive letter to the folder that holds the game. The launcher's
+# updater refuses to run from Z: ("Update paths cannot cross symbolic links
+# or junctions"); Wine uses the drive with the longest matching path.
+map_drive() {
+    local pfx="$1" parent l t
+    parent="$(dirname "$GAME_DIR")"
+    for l in "$pfx"/dosdevices/?:; do
+        [ -L "$l" ] || continue
+        case "${l##*/}" in c: | z:) continue ;; esac
+        t="$(readlink -f "$l")"
+        [ "$t" != / ] && case "$GAME_DIR/" in "$t"/*) return 0 ;; esac
+    done
+    for l in x y w v u t s r q p o n m; do
+        [ -e "$pfx/dosdevices/$l:" ] || [ -L "$pfx/dosdevices/$l:" ] && continue
+        ln -s "$parent" "$pfx/dosdevices/$l:" && { info "drive ${l^^}: = $parent"; return 0; }
+    done
+    warn "no free drive letter for $parent"
+}
+
+# True while any program runs in the Wine prefix (Lutris and wine set
+# WINEPREFIX for everything they start, the wineserver included).
+prefix_in_use() {  # prefix_in_use PREFIX
+    python3 - "$1" <<'EOF'
+import os, sys
+want = b"WINEPREFIX=" + os.path.realpath(sys.argv[1]).encode()
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        env = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+    except OSError:
+        continue
+    for var in env:
+        if var.startswith(b"WINEPREFIX=") and (var == want or
+                b"WINEPREFIX=" + os.path.realpath(var[11:].decode(errors="replace")).encode() == want):
+            sys.exit(0)
+sys.exit(1)
+EOF
+}
+
+# Waits until nothing runs in the prefix: replacing DLLs under a running game
+# can crash it, and "wineserver -w" would wait for the game to exit.
+wait_prefix_free() {  # wait_prefix_free PREFIX
+    while prefix_in_use "$1"; do
+        { [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ]; } && die "Match3D Reborn (or another program) is running in $1. Close it and run the patcher again."
+        say "  Match3D Reborn is running in $1. Close the game (and its launcher), then press Enter."
+        read -r _ </dev/tty
+    done
+}
+
+# Replaces a file by renaming a copy over it, so a program that still has the
+# old file open keeps its own copy.
+install_file() {  # install_file SRC DEST
+    cp "$1" "$2.m3dr-new" && mv -f "$2.m3dr-new" "$2"
+}
+
+apply_patches() {  # apply_patches WINE_BIN PREFIX
+    local bin="$1" pfx="$2" sys32="$2/drive_c/windows/system32"
+    [ -d "$pfx" ] && wait_prefix_free "$pfx"
+    if [ ! -f "$pfx/system.reg" ]; then
+        info "creating the Wine prefix $pfx (takes a minute)"
+        mkdir -p "$pfx"
+        wine_in "$bin" "$pfx" wineboot -u >/dev/null 2>&1
+        wine_in "$(dirname "$bin")/wineserver" "$pfx" -w
+        [ -f "$pfx/system.reg" ] || die "couldn't create the Wine prefix $pfx"
+    fi
+    mkdir -p "$M3DR_HOME/tv"
+    install_file "$PATCH/tv/reborn_tv_helper.py" "$M3DR_HOME/tv/reborn_tv_helper.py"
+    chmod +x "$M3DR_HOME/tv/reborn_tv_helper.py"
+    install_file "$PATCH/dlls/ncrypt.dll" "$sys32/ncrypt.dll" && install_file "$PATCH/dlls/rebornmf.dll" "$sys32/rebornmf.dll" \
+        || die "couldn't copy the patch DLLs into $sys32"
+    tool reg-file --out "$pfx/drive_c/m3dr-patch.reg" --helper "$(helper_command)"
+    wine_in "$bin" "$pfx" reg import 'C:\m3dr-patch.reg' >/dev/null 2>&1 || die "couldn't write the Wine registry"
+    wine_in "$(dirname "$bin")/wineserver" "$pfx" -w
+    rm -f "$pfx/drive_c/m3dr-patch.reg"
+    map_drive "$pfx"
+    printf '{"patch": "%s", "applied": "%s"}\n' "$(cat "$PATCH/VERSION")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$pfx/m3dr-patch.json"
+    ok "patch $(cat "$PATCH/VERSION") applied to $pfx"
+}
+
+remove_patches() {  # remove_patches WINE_BIN PREFIX
+    local bin="$1" pfx="$2"
+    wait_prefix_free "$pfx"
+    tool reg-file --uninstall --out "$pfx/drive_c/m3dr-patch.reg"
+    wine_in "$bin" "$pfx" reg import 'C:\m3dr-patch.reg' >/dev/null 2>&1 || warn "couldn't clean the Wine registry"
+    wine_in "$(dirname "$bin")/wineserver" "$pfx" -w
+    rm -f "$pfx/drive_c/m3dr-patch.reg" "$pfx/drive_c/windows/system32/rebornmf.dll" \
+        "$pfx/drive_c/windows/system32/ncrypt.dll" "$pfx/m3dr-patch.json"
+    ok "patches removed from $pfx"
+}
+
+# ----------------------------------------------------------------- checks --
+
+# Resolves the Wine an entry uses (prints the path).
+entry_wine() {  # entry_wine INDEX
+    local v custom
+    v="$(entry_field "$1" wine_version)" custom="$(entry_field "$1" custom_wine_path)"
+    if [ "$v" = custom ]; then printf '%s\n' "$custom"
+    elif [ -n "$v" ]; then printf '%s\n' "$LUTRIS_WINE_DIR/$v/bin/wine"
+    fi
+}
+
+check_wine_bin() {  # check_wine_bin PATH
+    local bin="$1" v num
+    if [ -z "$bin" ]; then bad "the entry uses Lutris's default Wine; Match3D Reborn needs Wine 8.3"; return 1; fi
+    if [ ! -x "$bin" ]; then bad "Wine not found: $bin"; return 1; fi
+    v="$("$bin" --version 2>/dev/null)"
+    # wine-8.3 -> 803, wine-10.0 -> 1000 (only Wine 8.1 to 8.3 skip the DLL
+    # TLS callbacks that make the game's anti-tamper freeze it)
+    num="$(printf '%s' "$v" | sed -n 's/^wine-\([0-9]*\)\.\([0-9]*\).*/\1 \2/p' | awk '{print $1 * 100 + $2}')"
+    if [ "$v" = "$WINE_VERSION" ]; then ok "Wine: $v ($bin)"
+    elif [ -n "$num" ] && [ "$num" -ge 804 ]; then bad "Wine $v: the game freezes at startup on Wine 8.4 and newer; switch the entry to $WINE_NAME"; return 1
+    elif [ -n "$num" ] && [ "$num" -lt 801 ]; then bad "Wine $v: the game is expected to freeze on Wine older than 8.1; switch the entry to $WINE_NAME"; return 1
+    else warn "Wine ${v:-unknown} ($bin) hasn't been tested; $WINE_VERSION is"; fi
+}
+
+check_prefix() {  # check_prefix PREFIX GAME_FOLDER
+    local pfx="$1" gdir="${2:-$GAME_DIR}" sys32="$1/drive_c/windows/system32" helper l t mapped=""
+    [ -f "$pfx/system.reg" ] || { bad "the Wine prefix doesn't exist: $pfx"; return 1; }
+    if [ ! -f "$sys32/ncrypt.dll" ]; then bad "ncrypt.dll missing: the launcher's update check fails (CryptographicException)"
+    elif cmp -s "$sys32/ncrypt.dll" "$PATCH/dlls/ncrypt.dll"; then ok "ncrypt.dll (launcher update check)"
+    else warn "ncrypt.dll differs from patch $(cat "$PATCH/VERSION") (\"m3dr-patcher update\" replaces it)"; fi
+    if [ ! -f "$sys32/rebornmf.dll" ]; then bad "rebornmf.dll missing: no TV video and no WASD fixes"
+    elif cmp -s "$sys32/rebornmf.dll" "$PATCH/dlls/rebornmf.dll"; then ok "rebornmf.dll (TV video, WASD fixes)"
+    else warn "rebornmf.dll differs from patch $(cat "$PATCH/VERSION") (\"m3dr-patcher update\" replaces it)"; fi
+    if grep -qi '1c6f0a8e-3b52-4d7e-a9f4-7e2d5c1b6a93' "$pfx/system.reg" && grep -qi '5b1f2c3e-8d4a-4e6b-9c71-2a6f0e3d8b41' "$pfx/system.reg"; then
+        ok "TV video handlers registered"
+    else bad "TV video handlers aren't registered in the prefix"; fi
+    helper="$(grep -a '"HelperCommand"=' "$pfx/user.reg" 2>/dev/null | head -1 | sed 's/.*python3 \\*"\{0,1\}\([^"\\]*\.py\).*/\1/')"
+    if [ -z "$helper" ]; then bad "the TV download helper isn't set up"
+    elif [ -f "$helper" ]; then ok "TV download helper: $helper"
+    else bad "the TV download helper is missing: $helper"; fi
+    if grep -aqi 'AppDefaults\\\\Match3D Reborn.exe' "$pfx/user.reg"; then ok "launcher set to Windows 8.1"
+    else bad "the launcher isn't set to Windows 8.1 (it crashes on a missing user32 function)"; fi
+    for l in "$pfx"/dosdevices/?:; do
+        [ -L "$l" ] || continue
+        case "${l##*/}" in c: | z:) continue ;; esac
+        t="$(readlink -f "$l")"
+        [ "$t" != / ] && case "$gdir/" in "$t"/*) mapped="${l##*/}" ;; esac
+    done
+    if [ -n "$mapped" ]; then ok "game folder reachable as drive ${mapped^^} (the updater refuses Z:)"
+    else bad "no drive letter for the game folder: the launcher's updater refuses to run from Z:"; fi
+}
+
+check_runtime() {
+    step "Checking the game build against the patches"
+    local out
+    out="$(tool runtime --game-dir "$GAME_DIR" --manifest "$PATCH/manifest.json")" || { bad "couldn't read the game files"; return; }
+    while IFS='|' read -r level _ text; do
+        case "$level" in OK) ok "$text" ;; WARN) warn "$text" ;; FAIL) bad "$text" ;; *) info "$text" ;; esac
+    done < <(python3 -c '
+import json, sys
+r = json.loads(sys.argv[1])
+tested = " (tested with this patch)" if r["tested"] else ""
+print("INFO|release|game release " + (r["release"] or "unknown") + tested)
+for level, what, text in r["checks"]:
+    print(level + "|" + what + "|" + what + ": " + text)
+if r["native_sha256"] and not r["tested"] and r["ok"]:
+    print("INFO|new|this game build is not one the patch was tested with, but the code it patches is unchanged")
+' "$out")
+    if [[ $out == *'"FAIL"'* ]]; then
+        info "a game update changed code the patches rely on. Run \"m3dr-patcher update\" (a fixed patch may be out);"
+        info "if that doesn't help, open an issue with \"m3dr-patcher report\": $ISSUES"
+    fi
+}
+
+check_last_session() {  # check_last_session PREFIX
+    step "Last game session"
+    while read -r level text; do
+        case "$level" in OK) ok "$text" ;; WARN) warn "$text" ;; FAIL) bad "$text" ;; *) info "$text" ;; esac
+    done < <(tool log-summary --prefix "$1")
+}
+
+check_entry() {  # check_entry INDEX
+    local i="$1" name id cfg pfx exe line
+    name="$(entry_field "$i" name)" id="$(entry_field "$i" id)" cfg="$(entry_field "$i" configpath)"
+    pfx="$(entry_field "$i" prefix)" exe="$(entry_field "$i" exe)"
+    step "Lutris entry \"$name\" (id $id)"
+    [ -n "$exe" ] && GAME_DIR="${GAME_DIR:-$(dirname "$exe")}"
+    [ "$(entry_field "$i" same_dir)" = True ] || [ -z "$exe" ] || info "runs the game in $(dirname "$exe")"
+    while IFS= read -r line; do
+        case "$line" in
+            FAIL*) bad "${line#FAIL }" ;;
+            WARN*) warn "${line#WARN }" ;;
+            WINE*) ;;
+            *) info "$line" ;;
+        esac
+    done < <(tool lutris-check --games "$LUTRIS_GAMES" --configpath "$cfg" --wine-dir "$LUTRIS_WINE_DIR" --runtime-dir "$LUTRIS_RUNTIME")
+    check_wine_bin "$(entry_wine "$i")"
+    [ -n "$pfx" ] && check_prefix "$pfx" "${exe:+$(dirname "$exe")}"
+}
+
+summary() {
+    step "Summary"
+    if [ "$PROBLEMS" = 0 ] && [ "$WARNINGS" = 0 ]; then ok "everything looks right"
+    elif [ "$PROBLEMS" = 0 ]; then ok "works; $WARNINGS warning(s) above"
+    else bad "$PROBLEMS problem(s) and $WARNINGS warning(s) above"; PROBLEMS=$((PROBLEMS - 1)); fi
+}
+
+# --------------------------------------------------------------- commands --
+
+cmd_check() {
+    ensure_lutris || { summary; return 1; }
+    find_entries
+    local n i; n="$(entry_count)"
+    if [ "$n" = 0 ]; then
+        bad "Match3D Reborn isn't in Lutris yet. Run: m3dr-patcher install"
+        summary; return 1
+    fi
+    for ((i = 0; i < n; i++)); do check_entry "$i"; done
+    check_deps
+    [ -n "$GAME_DIR" ] && check_runtime
+    local pfx; pfx="$(entry_field 0 prefix)"
+    [ -n "$pfx" ] && check_last_session "$pfx"
+    summary
+    [ "$PROBLEMS" = 0 ]
+}
+
+cmd_install() {
+    detect_pm
+    find_game_dir || get_game
+    ensure_lutris || exit 1
+    find_entries
+    if [ "$(entry_count)" != 0 ]; then
+        local same other
+        same="$(entry_list same)" other="$(entry_list other)"
+        if [ -z "$same" ]; then
+            say ""
+            say "Lutris already has Match3D Reborn for another folder:"
+            printf '%s\n' "$other" | sed 's/^/  /'
+            ask "Add another Lutris entry for $GAME_DIR?" n && { install_new; return; }
+        fi
+        say ""
+        say "Match3D Reborn is already in Lutris, so the patcher checks it instead."
+        if ! cmd_check; then
+            ask "Fix the problems by applying the newest patch now?" y && cmd_update
+        fi
+        return
+    fi
+    install_new
+}
+
+install_new() {
+    check_deps
+    ensure_wine
+    ensure_dxvk
+    local wine="$LUTRIS_WINE_DIR/$WINE_NAME/bin/wine"
+    step "Setting up the Wine prefix"
+    if [ -z "$PREFIX" ]; then
+        PREFIX="$(input "  Wine prefix folder for Match3D Reborn?" "$HOME/Games/match3d-reborn-prefix")"
+    fi
+    PREFIX="${PREFIX/#\~/$HOME}"
+    mkdir -p "$(dirname "$PREFIX")" && PREFIX="$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")"
+    if [ -d "$PREFIX" ] && [ -n "$(ls -A "$PREFIX" 2>/dev/null)" ] && [ ! -f "$PREFIX/system.reg" ]; then
+        die "$PREFIX isn't empty and isn't a Wine prefix; pick another folder with --prefix"
+    fi
+    apply_patches "$wine" "$PREFIX"
+    step "Adding Match3D Reborn to Lutris"
+    while lutris_running; do
+        say "  Lutris is open. Close it so it picks up the new game, then press Enter."
+        { [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ]; } && { warn "Lutris is open; restart it to see the game"; break; }
+        read -r _ </dev/tty
+    done
+    tool lutris-add --db "$LUTRIS_DB" --games "$LUTRIS_GAMES" --game-dir "$GAME_DIR" --prefix "$PREFIX" \
+        --wine-version "$WINE_NAME" --dxvk "$DXVK_VERSION" --patcher-version "$PATCHER_VERSION" >"$TMP/added.json" \
+        || die "couldn't add the game to Lutris"
+    ok "added \"Match3D Reborn\" to Lutris (id $(json_get "$TMP/added.json" id), DXVK $DXVK_VERSION, $WINE_NAME)"
+    # Ask Lutris itself (only when it isn't open: an open Lutris answers for
+    # itself and may not have re-read its library yet).
+    if ! lutris_running; then
+        if "${LUTRIS_CMD[@]}" --list-games --json 2>/dev/null >"$TMP/listed.json" \
+            && python3 -c 'import json,sys; ids={str(g.get("id")) for g in json.load(open(sys.argv[1]))}; sys.exit(sys.argv[2] not in ids)' \
+                "$TMP/listed.json" "$(json_get "$TMP/added.json" id)" 2>/dev/null; then
+            ok "Lutris lists the game"
+        else
+            warn "couldn't confirm with Lutris that it lists the game; open Lutris and look for \"Match3D Reborn\""
+        fi
+    fi
+    find_entries
+    check_runtime
+    summary
+    say ""
+    say "${B}Next:${N} open Lutris and start ${B}Match3D Reborn${N}. The first start downloads the"
+    say "game's updates, then shows the login. Run ${B}m3dr-patcher check${N} after the game updates."
+}
+
+cmd_update() {
+    detect_pm
+    find_game_dir || true
+    ensure_lutris || exit 1
+    find_entries
+    local n i pfx wine exe
+    n="$(entry_count)"
+    [ "$n" != 0 ] || die "Match3D Reborn isn't in Lutris yet. Run: m3dr-patcher install"
+    check_deps
+    step "Checking DXVK $DXVK_VERSION"
+    ensure_dxvk
+    for ((i = 0; i < n; i++)); do
+        pfx="$(entry_field "$i" prefix)" wine="$(entry_wine "$i")"
+        exe="$(entry_field "$i" exe)"
+        [ -n "$exe" ] && GAME_DIR="$(dirname "$exe")"  # drive letter for this entry's folder
+        step "Updating \"$(entry_field "$i" name)\" (id $(entry_field "$i" id))"
+        if [ -z "$wine" ] || [ "$("$wine" --version 2>/dev/null)" != "$WINE_VERSION" ]; then
+            warn "the entry doesn't use $WINE_NAME; using it only to apply the patch"
+            ensure_wine
+            wine="$LUTRIS_WINE_DIR/$WINE_NAME/bin/wine"
+        fi
+        [ -n "$pfx" ] && apply_patches "$wine" "$pfx" || bad "the entry has no Wine prefix"
+    done
+    PROBLEMS=0 WARNINGS=0
+    cmd_check
+}
+
+cmd_uninstall() {
+    detect_pm
+    find_game_dir || true
+    ensure_lutris || exit 1
+    find_entries
+    local n i pfx id wine line
+    n="$(entry_count)"
+    [ "$n" != 0 ] || { say "Match3D Reborn isn't in Lutris; nothing to remove there."; }
+    say "The game files themselves are never touched."
+    for ((i = 0; i < n; i++)); do
+        pfx="$(entry_field "$i" prefix)" id="$(entry_field "$i" id)" wine="$(entry_wine "$i")"
+        step "\"$(entry_field "$i" name)\" (id $id, prefix $pfx)"
+        [ -x "$wine" ] || wine="$LUTRIS_WINE_DIR/$WINE_NAME/bin/wine"
+        if [ -f "$pfx/system.reg" ] && ask "  Remove the patches from its Wine prefix?" y; then remove_patches "$wine" "$pfx"; fi
+        if [ -d "$pfx" ] && ask "  Delete the whole Wine prefix $pfx?" n; then wait_prefix_free "$pfx"; rm -rf "$pfx" && ok "deleted $pfx"; fi
+        if ask "  Remove the entry from Lutris?" y; then
+            lutris_running && warn "Lutris is open; restart it afterwards"
+            if line="$(tool lutris-remove --db "$LUTRIS_DB" --games "$LUTRIS_GAMES" --id "$id")"; then ok "$line"
+            else bad "couldn't remove entry $id from Lutris"; fi
+        fi
+    done
+    if [ -d "$LUTRIS_WINE_DIR/$WINE_NAME" ] && ask "Delete $WINE_NAME from Lutris (other games may use it)?" n; then
+        rm -rf "${LUTRIS_WINE_DIR:?}/$WINE_NAME" && ok "deleted $WINE_NAME"
+    fi
+    if [ -d "$M3DR_HOME" ] && ask "Delete the patcher's downloads and the TV helper ($M3DR_HOME)?" n; then
+        rm -rf "$M3DR_HOME" && ok "deleted $M3DR_HOME"
+    fi
+}
+
+cmd_report() {
+    find_game_dir || true
+    detect_lutris || true
+    tmpdir
+    local out pfx user
+    out="$HOME/m3dr-report-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$out"
+    say "Collecting logs into $out ..."
+    NO_COLOR=1 "$SELF" check --offline --yes ${GAME_DIR:+--game-dir "$GAME_DIR"} ${PATCH_SRC:+--patch-dir "$PATCH_SRC"} \
+        ${LUTRIS_KIND:+--lutris "$LUTRIS_KIND"} >"$out/check.txt" 2>&1 </dev/null
+    user="${USER:-$(id -un)}"
+    if [ -n "${LUTRIS_DB:-}" ]; then
+        find_entries
+        pfx="$(entry_field 0 prefix 2>/dev/null)"
+        GAME_DIR="${GAME_DIR:-$(dirname "$(entry_field 0 exe 2>/dev/null)")}"
+        [ -n "$pfx" ] && cp "$pfx/drive_c/users/$user/Temp/rebornmf.log" "$out/" 2>/dev/null
+    fi
+    cp "$HOME/.cache/match3d-reborn-tv/helper.log" "$out/tv-helper.log" 2>/dev/null
+    if [ -n "$GAME_DIR" ] && [ -d "$GAME_DIR/.local" ]; then
+        for f in client-observe.log runtime-observation.jsonl transport-errors.jsonl launcher-error.log; do
+            cp "$GAME_DIR/.local/$f" "$out/" 2>/dev/null
+        done
+        cp "$GAME_DIR/.local/launcher/launcher.log" "$out/" 2>/dev/null
+    fi
+    tar -czf "$out.tar.gz" -C "$(dirname "$out")" "$(basename "$out")" && rm -rf "$out"
+    ok "saved $out.tar.gz"
+    warn "the logs can contain your Reborn user name, room names and local paths. Look through them before sharing."
+}
+
+# ------------------------------------------------------------------- main --
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        install | check | update | uninstall | report) CMD="$1" ;;
+        help | -h | --help) usage; exit 0 ;;
+        --version) say "m3dr-patcher $PATCHER_VERSION"; exit 0 ;;
+        --game-dir) GAME_DIR="${2:?--game-dir needs a folder}"; shift ;;
+        --prefix) PREFIX="${2:?--prefix needs a folder}"; shift ;;
+        --lutris) LUTRIS_KIND="${2:?--lutris needs native or flatpak}"; shift ;;
+        --patch-dir) PATCH_SRC="${2:?--patch-dir needs a folder or .tar.gz}"; shift ;;
+        --wine-tarball) WINE_TARBALL="${2:?--wine-tarball needs a file}"; shift ;;
+        --offline) OFFLINE=1 ;;
+        -y | --yes) ASSUME_YES=1 ;;
+        *) usage >&2; die "unknown argument: $1" ;;
+    esac
+    shift
+done
+
+[ "$(uname -s)" = Linux ] || die "this patcher is for Linux. For macOS, see docs/macos.md in $REPO."
+[ "$(uname -m)" = x86_64 ] || die "Match3D Reborn needs an x86_64 (64-bit Intel/AMD) PC."
+[ -n "${HOME:-}" ] || die "HOME isn't set"
+
+say "${B}m3dr-patcher $PATCHER_VERSION${N}: Match3D Reborn on Linux"
+if ! have python3; then
+    detect_pm
+    step "Installing python3 (the patcher needs it)"
+    pm_install $(pkgs python3) || die "install python3 and run the patcher again"
+fi
+[ "$CMD" = report ] && { cmd_report; exit 0; }
+get_patch
+
+if [ -z "$CMD" ]; then
+    find_game_dir || true
+    if detect_lutris && [ -f "$LUTRIS_DB" ]; then
+        find_entries
+        [ "$(entry_count)" != 0 ] && CMD=check || CMD=install
+    else
+        CMD=install
+    fi
+fi
+
+case "$CMD" in
+    install) cmd_install ;;
+    check) find_game_dir || true; detect_pm; cmd_check || {
+            [ -r /dev/tty ] && [ "$ASSUME_YES" = 0 ] && ask "Apply the newest patch to fix what can be fixed?" y && { PROBLEMS=0 WARNINGS=0; cmd_update; }
+        } ;;
+    update) cmd_update ;;
+    uninstall) cmd_uninstall ;;
+esac

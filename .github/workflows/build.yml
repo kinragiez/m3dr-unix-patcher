@@ -1,0 +1,54 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 shellcheck
+
+      - name: Check scripts
+        run: |
+          bash -n m3dr-patcher
+          shellcheck -S error m3dr-patcher
+          sh -n tools/build.sh
+          python3 -m py_compile tools/m3dr_tool.py tv/reborn_tv_helper.py
+          python3 -c 'import json; json.load(open("manifest.json"))'
+          test "$(python3 tools/m3dr_tool.py vercmp 1.0.10 1.0.9)" = 1
+
+      - name: Build
+        run: sh tools/build.sh
+
+      - name: Tag matches PATCHER_VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(cat build/m3dr-linux-patch/VERSION)" = "$GITHUB_REF_NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m3dr-linux-patch
+          path: dist/
+
+      # A release made by hand (with a build tested in the game) is left alone.
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists; not replacing its files"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+              --title "m3dr-linux-patcher $GITHUB_REF_NAME" \
+              --notes "Download \`m3dr-patcher\`, make it executable and run it. See the README for details."
+          fi

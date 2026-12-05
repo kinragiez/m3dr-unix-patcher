@@ -1,0 +1,140 @@
+LIBRARY ncrypt.dll
+EXPORTS
+    BCryptAddContextFunction = bcrypt.BCryptAddContextFunction
+    BCryptAddContextFunctionProvider = bcrypt.BCryptAddContextFunctionProvider
+    BCryptCloseAlgorithmProvider = bcrypt.BCryptCloseAlgorithmProvider
+    BCryptCreateHash = bcrypt.BCryptCreateHash
+    BCryptDecrypt = bcrypt.BCryptDecrypt
+    BCryptDeriveKey = bcrypt.BCryptDeriveKey
+    BCryptDeriveKeyCapi = bcrypt.BCryptDeriveKeyCapi
+    BCryptDeriveKeyPBKDF2 = bcrypt.BCryptDeriveKeyPBKDF2
+    BCryptDestroyHash = bcrypt.BCryptDestroyHash
+    BCryptDestroyKey = bcrypt.BCryptDestroyKey
+    BCryptDestroySecret = bcrypt.BCryptDestroySecret
+    BCryptDuplicateHash = bcrypt.BCryptDuplicateHash
+    BCryptDuplicateKey = bcrypt.BCryptDuplicateKey
+    BCryptEncrypt = bcrypt.BCryptEncrypt
+    BCryptEnumAlgorithms = bcrypt.BCryptEnumAlgorithms
+    BCryptEnumContextFunctions = bcrypt.BCryptEnumContextFunctions
+    BCryptExportKey = bcrypt.BCryptExportKey
+    BCryptFinalizeKeyPair = bcrypt.BCryptFinalizeKeyPair
+    BCryptFinishHash = bcrypt.BCryptFinishHash
+    BCryptFreeBuffer = bcrypt.BCryptFreeBuffer
+    BCryptGenRandom = bcrypt.BCryptGenRandom
+    BCryptGenerateKeyPair = bcrypt.BCryptGenerateKeyPair
+    BCryptGenerateSymmetricKey = bcrypt.BCryptGenerateSymmetricKey
+    BCryptGetFipsAlgorithmMode = bcrypt.BCryptGetFipsAlgorithmMode
+    BCryptGetProperty = bcrypt.BCryptGetProperty
+    BCryptHash = bcrypt.BCryptHash
+    BCryptHashData = bcrypt.BCryptHashData
+    BCryptImportKey = bcrypt.BCryptImportKey
+    BCryptImportKeyPair = bcrypt.BCryptImportKeyPair
+    BCryptKeyDerivation = bcrypt.BCryptKeyDerivation
+    BCryptOpenAlgorithmProvider = bcrypt.BCryptOpenAlgorithmProvider
+    BCryptRegisterProvider = bcrypt.BCryptRegisterProvider
+    BCryptRemoveContextFunction = bcrypt.BCryptRemoveContextFunction
+    BCryptRemoveContextFunctionProvider = bcrypt.BCryptRemoveContextFunctionProvider
+    BCryptSecretAgreement = bcrypt.BCryptSecretAgreement
+    BCryptSetProperty = bcrypt.BCryptSetProperty
+    BCryptSignHash = bcrypt.BCryptSignHash
+    BCryptUnregisterProvider = bcrypt.BCryptUnregisterProvider
+    BCryptVerifySignature = bcrypt.BCryptVerifySignature
+    NCryptCreatePersistedKey
+    NCryptDecrypt
+    NCryptDeleteKey
+    NCryptEncrypt
+    NCryptEnumAlgorithms
+    NCryptEnumKeys
+    NCryptExportKey
+    NCryptFinalizeKey
+    NCryptFreeBuffer
+    NCryptFreeObject
+    NCryptGetProperty
+    NCryptImportKey
+    NCryptIsAlgSupported
+    NCryptIsKeyHandle
+    NCryptOpenKey
+    NCryptOpenStorageProvider
+    NCryptSetProperty
+    NCryptSignHash
+    NCryptVerifySignature
+    BCryptConfigureContext = ncfix_stub_BCryptConfigureContext
+    BCryptConfigureContextFunction = ncfix_stub_BCryptConfigureContextFunction
+    BCryptCreateContext = ncfix_stub_BCryptCreateContext
+    BCryptDeleteContext = ncfix_stub_BCryptDeleteContext
+    BCryptEnumContextFunctionProviders = ncfix_stub_BCryptEnumContextFunctionProviders
+    BCryptEnumContexts = ncfix_stub_BCryptEnumContexts
+    BCryptEnumProviders = ncfix_stub_BCryptEnumProviders
+    BCryptEnumRegisteredProviders = ncfix_stub_BCryptEnumRegisteredProviders
+    BCryptQueryContextConfiguration = ncfix_stub_BCryptQueryContextConfiguration
+    BCryptQueryContextFunctionConfiguration = ncfix_stub_BCryptQueryContextFunctionConfiguration
+    BCryptQueryContextFunctionProperty = ncfix_stub_BCryptQueryContextFunctionProperty
+    BCryptQueryProviderRegistration = ncfix_stub_BCryptQueryProviderRegistration
+    BCryptRegisterConfigChangeNotify = ncfix_stub_BCryptRegisterConfigChangeNotify
+    BCryptResolveProviders = ncfix_stub_BCryptResolveProviders
+    BCryptSetAuditingInterface = ncfix_stub_BCryptSetAuditingInterface
+    BCryptSetContextFunctionProperty = ncfix_stub_BCryptSetContextFunctionProperty
+    BCryptUnregisterConfigChangeNotify = ncfix_stub_BCryptUnregisterConfigChangeNotify
+    GetIsolationServerInterface = ncfix_stub_GetIsolationServerInterface
+    GetKeyStorageInterface = ncfix_stub_GetKeyStorageInterface
+    GetSChannelInterface = ncfix_stub_GetSChannelInterface
+    NCryptCloseKeyProtector = ncfix_stub_NCryptCloseKeyProtector
+    NCryptCloseProtectionDescriptor = ncfix_stub_NCryptCloseProtectionDescriptor
+    NCryptCreateClaim = ncfix_stub_NCryptCreateClaim
+    NCryptCreateProtectionDescriptor = ncfix_stub_NCryptCreateProtectionDescriptor
+    NCryptDeriveKey = ncfix_stub_NCryptDeriveKey
+    NCryptDuplicateKeyProtectorHandle = ncfix_stub_NCryptDuplicateKeyProtectorHandle
+    NCryptEnumStorageProviders = ncfix_stub_NCryptEnumStorageProviders
+    NCryptGetProtectionDescriptorInfo = ncfix_stub_NCryptGetProtectionDescriptorInfo
+    NCryptKeyDerivation = ncfix_stub_NCryptKeyDerivation
+    NCryptNotifyChangeKey = ncfix_stub_NCryptNotifyChangeKey
+    NCryptOpenKeyProtector = ncfix_stub_NCryptOpenKeyProtector
+    NCryptProtectKey = ncfix_stub_NCryptProtectKey
+    NCryptProtectSecret = ncfix_stub_NCryptProtectSecret
+    NCryptQueryProtectionDescriptorName = ncfix_stub_NCryptQueryProtectionDescriptorName
+    NCryptRegisterProtectionDescriptorName = ncfix_stub_NCryptRegisterProtectionDescriptorName
+    NCryptSecretAgreement = ncfix_stub_NCryptSecretAgreement
+    NCryptSetAuditingInterface = ncfix_stub_NCryptSetAuditingInterface
+    NCryptStreamClose = ncfix_stub_NCryptStreamClose
+    NCryptStreamOpenToProtect = ncfix_stub_NCryptStreamOpenToProtect
+    NCryptStreamOpenToUnprotect = ncfix_stub_NCryptStreamOpenToUnprotect
+    NCryptStreamOpenToUnprotectEx = ncfix_stub_NCryptStreamOpenToUnprotectEx
+    NCryptStreamUpdate = ncfix_stub_NCryptStreamUpdate
+    NCryptTranslateHandle = ncfix_stub_NCryptTranslateHandle
+    NCryptUnprotectKey = ncfix_stub_NCryptUnprotectKey
+    NCryptUnprotectSecret = ncfix_stub_NCryptUnprotectSecret
+    NCryptVerifyClaim = ncfix_stub_NCryptVerifyClaim
+    SslChangeNotify = ncfix_stub_SslChangeNotify
+    SslComputeClientAuthHash = ncfix_stub_SslComputeClientAuthHash
+    SslComputeEapKeyBlock = ncfix_stub_SslComputeEapKeyBlock
+    SslComputeFinishedHash = ncfix_stub_SslComputeFinishedHash
+    SslComputeSessionHash = ncfix_stub_SslComputeSessionHash
+    SslCreateClientAuthHash = ncfix_stub_SslCreateClientAuthHash
+    SslCreateEphemeralKey = ncfix_stub_SslCreateEphemeralKey
+    SslCreateHandshakeHash = ncfix_stub_SslCreateHandshakeHash
+    SslDecrementProviderReferenceCount = ncfix_stub_SslDecrementProviderReferenceCount
+    SslDecryptPacket = ncfix_stub_SslDecryptPacket
+    SslEncryptPacket = ncfix_stub_SslEncryptPacket
+    SslEnumCipherSuites = ncfix_stub_SslEnumCipherSuites
+    SslEnumEccCurves = ncfix_stub_SslEnumEccCurves
+    SslEnumProtocolProviders = ncfix_stub_SslEnumProtocolProviders
+    SslExportKey = ncfix_stub_SslExportKey
+    SslExportKeyingMaterial = ncfix_stub_SslExportKeyingMaterial
+    SslFreeBuffer = ncfix_stub_SslFreeBuffer
+    SslFreeObject = ncfix_stub_SslFreeObject
+    SslGenerateMasterKey = ncfix_stub_SslGenerateMasterKey
+    SslGeneratePreMasterKey = ncfix_stub_SslGeneratePreMasterKey
+    SslGenerateSessionKeys = ncfix_stub_SslGenerateSessionKeys
+    SslGetCipherSuitePRFHashAlgorithm = ncfix_stub_SslGetCipherSuitePRFHashAlgorithm
+    SslGetKeyProperty = ncfix_stub_SslGetKeyProperty
+    SslGetProviderProperty = ncfix_stub_SslGetProviderProperty
+    SslHashHandshake = ncfix_stub_SslHashHandshake
+    SslImportKey = ncfix_stub_SslImportKey
+    SslImportMasterKey = ncfix_stub_SslImportMasterKey
+    SslIncrementProviderReferenceCount = ncfix_stub_SslIncrementProviderReferenceCount
+    SslLookupCipherLengths = ncfix_stub_SslLookupCipherLengths
+    SslLookupCipherSuiteInfo = ncfix_stub_SslLookupCipherSuiteInfo
+    SslOpenPrivateKey = ncfix_stub_SslOpenPrivateKey
+    SslOpenProvider = ncfix_stub_SslOpenProvider
+    SslSignHash = ncfix_stub_SslSignHash
+    SslVerifySignature = ncfix_stub_SslVerifySignature

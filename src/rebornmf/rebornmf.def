@@ -1,0 +1,5 @@
+LIBRARY rebornmf
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
+    RebornBridgeInstall

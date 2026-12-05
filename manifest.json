@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "wine": {
+    "name": "wine-8.3-amd64",
+    "version": "wine-8.3",
+    "url": "https://github.com/Kron4ek/Wine-Builds/releases/download/8.3/wine-8.3-amd64.tar.xz",
+    "sha256": "df0ade2cb567ef8c7e593a79b387583df39d286efe4a5c45da36701aa6c7e864"
+  },
+  "dxvk": {
+    "version": "v2.6.2",
+    "url": "https://github.com/doitsujin/dxvk/releases/download/v2.6.2/dxvk-2.6.2.tar.gz",
+    "sha256": "17761876556afd55736cb895d184f5a1c55d43350f1b1e3b129f8d28706d7992"
+  },
+  "tested_runtime": [
+    {
+      "release": "reborn-2026.12.04.297",
+      "native_sha256": "d639b58b179012884e76f16c589dad6ce6e9e0b04debdbfbe591fe99a3b2453a",
+      "tested_on": "2026-12-05"
+    }
+  ]
+}
