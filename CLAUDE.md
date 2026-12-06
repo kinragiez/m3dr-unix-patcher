@@ -38,8 +38,11 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
 - `tv/reborn_tv_helper.py`: localhost helper that downloads a TV URL with ffmpeg and remuxes it
   to MP4.
 - `macos/m3dr-patcher-macos`: the Mac patcher. It uses the same patch, Gcenx's Wine 11.23 for macOS
-  and DXVK-macOS, and writes its own prefix, launcher and app instead of a Lutris entry.
-  `macos/README.md` is its testing guide. It must run on macOS's bash 3.2 with BSD tools: no
+  and DXVK-macOS, and writes its own prefix, launcher and apps instead of a Lutris entry.
+  It asks in Mac windows (`osascript`; `gui_dialog`, `gui_bg` for windows that stay open while it
+  works) unless `--no-gui`, `--yes` or ssh, and installs the app "Match3D Reborn Setup", which
+  downloads the newest `m3dr-patcher-macos` and runs it with `--gui`. `macos/README.md` is its
+  guide. It must run on macOS's bash 3.2 with BSD tools: no
   `${x,,}`, `mapfile`, `declare -A`, `readlink -f` or `sha256sum` (use `shasum -a 256`); expand
   arrays that may be empty as `${a[@]+"${a[@]}"}`; no heredoc inside `$(...)`; Python snippets must
   run on Python 3.8.
@@ -106,8 +109,15 @@ M3DR_TEST_LINUX=1 HOME=/path/to/scratch bash macos/m3dr-patcher-macos install --
   --patch-dir build/m3dr-linux-patch --game-dir GAME --wine-dir /path/to/wine-11.23
 ```
 
-That tests the prefix, patch and launcher steps, not macOS itself: Gatekeeper, Rosetta, MoltenVK
-and bash 3.2 only show up on a Mac.
+That tests the prefix, patch and launcher steps, not macOS itself: Gatekeeper, Rosetta, MoltenVK,
+the windows' look and bash 3.2 only show up on a Mac.
+
+To test the windowed flow, add `M3DR_GUI=1` and put a stand-in `osascript` first in `PATH`: a
+script that appends each call's arguments to a log and prints an answer (the default button, which
+the patcher passes as the second argument after the message, or one picked by matching the
+message). Windows the patcher keeps open while it works (`gui_bg`: downloading, waiting for the
+game) must block until killed, like `exec sleep 600`. To test the private ffmpeg download on Linux,
+use a `PATH` without `ffmpeg` in it.
 
 ## Keep these in sync
 
@@ -122,6 +132,7 @@ and bash 3.2 only show up on a Mac.
 | DXVK version | `manifest.json` (URL and SHA-256), and the docs that name the version. DXVK-macOS (`MAC_DXVK_*` in `macos/m3dr-patcher-macos`) is a separate build with its own version |
 | The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
 | The Mac's private Python (`MAC_PY_*` in `macos/m3dr-patcher-macos`) | both archives' SHA-256 from the python-build-standalone release's `SHA256SUMS`, the version in `docs/macos.md` (sources) |
+| The Mac's private ffmpeg (`MAC_FF_*`) | both ZIPs' SHA-256 (the `.sha256` next to each on ffmpeg.martin-riedl.de), the version in `macos/README.md` and in the window texts (`show_plan`) |
 | Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes |
 
 ## When a game update breaks a fix

@@ -13,8 +13,12 @@ curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/downloa
 ```
 
 When the website opens, click **Download for Windows**. The patcher notices the download, sets
-everything up and offers to start the game. Press Enter to take the suggested answer to each
-question. Already installed? The same line checks your setup and offers to update it.
+everything up and offers to start the game. On Linux, press Enter to take the suggested answer to
+each question. Already installed? The same line checks your setup and offers to update it.
+
+On a Mac, everything after that line happens in Mac windows: the first one lists what will be
+added to the Mac, and nothing changes before you click **Set up**. Later, the app
+**Match3D Reborn Setup** checks and updates the setup without Terminal.
 
 See the [README](https://github.com/kinragiez/m3dr-unix-patcher#readme) for details.
 

@@ -6,13 +6,15 @@
 #   https://github.com/kinragiez/m3dr-unix-patcher
 #
 # Run it from Terminal:   bash m3dr-patcher-macos
+# It asks its questions in Mac windows; the app "Match3D Reborn Setup" it
+# installs runs it again later without Terminal.
 # "bash m3dr-patcher-macos help" lists the commands.
 #
 # Written for the bash 3.2 and BSD tools that come with macOS.
 
 set -uo pipefail
 
-PATCHER_VERSION="1.1.0"
+PATCHER_VERSION="1.2.0"
 REPO="kinragiez/m3dr-unix-patcher"
 SITE="https://match3d.top/download"
 ISSUES="https://github.com/$REPO/issues"
@@ -51,6 +53,17 @@ MAC_PY_ARM="cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only.tar.gz"
 MAC_PY_ARM_SHA="2b0c3a141c5af9ea19383ecfc42fd52158e9ef74cfdaf5a18050534436bf27b1"
 MAC_PY_X64="cpython-3.13.18%2B20261201-x86_64-apple-darwin-install_only.tar.gz"
 MAC_PY_X64_SHA="2ed9f2af4634f6bf424ef4b0f931a8df5fca11c5f2bf102f1663b7c10dc5b423"
+# ffmpeg for the TV helper, for Macs without one: Martin Riedl's static builds
+# (signed; ffmpeg.martin-riedl.de), unpacked into $M3DR_HOME/ffmpeg. They need
+# macOS 12 or newer. The site ends Intel release builds in 2027; this one stays.
+MAC_FF_VERSION="9.1"
+MAC_FF_BASE="https://ffmpeg.martin-riedl.de/download/macos"
+MAC_FF_ARM="arm64/1795207104_9.1/ffmpeg.zip"
+MAC_FF_ARM_SHA="1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+MAC_FF_X64="amd64/1795212433_9.1/ffmpeg.zip"
+MAC_FF_X64_SHA="35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e"
+SETUP_APP_NAME="Match3D Reborn Setup"
+TITLE="Match3D Reborn Setup"
 
 SELF="$0"
 case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
@@ -58,6 +71,8 @@ SELF_DIR="$(cd "$(dirname "$SELF")" && pwd -P)"
 
 CMD="" ARG="" GAME_DIR="" PREFIX="" PATCH_SRC="" WINE_TARBALL="" WINE_DIR="" ASSUME_YES=0 OFFLINE=0
 PROBLEMS=0 WARNINGS=0 PATCH="" TMP="" UNPACK="" PY="" FFMPEG="" RENDERER="" NEED_ROSETTA=0 NTDLL_PATH="" DXVK_DIR=""
+PROBLEM_LIST="" UPDATE_AVAILABLE=0 PLANNED=0 GUI=0 GUI_OPT="" GUI_BG_PID="" GUI_BG_OUT="" GUI_BG_ANSWER=""
+MAC_MAJOR=0 MAC_DESC="a test machine" MAC_TOO_OLD=0
 # Development only: lets the script run on Linux with a Linux Wine 11.23
 # (--wine-dir), to test everything that isn't macOS-specific.
 TEST_LINUX="${M3DR_TEST_LINUX:-0}"
@@ -75,31 +90,179 @@ step() { printf '\n%s==> %s%s\n' "$B$CYN" "$*" "$N"; }
 ok()   { printf '  %s✓%s %s\n' "$GRN" "$N" "$*"; }
 info() { printf '  - %s\n' "$*"; }
 warn() { printf '  %s!%s %s\n' "$YEL" "$N" "$*"; WARNINGS=$((WARNINGS + 1)); }
-bad()  { printf '  %s✗%s %s\n' "$RED" "$N" "$*"; PROBLEMS=$((PROBLEMS + 1)); }
-die()  { printf '\n%sError:%s %s\n' "$RED" "$N" "$*" >&2; exit 1; }
+bad()  {
+    printf '  %s✗%s %s\n' "$RED" "$N" "$*"; PROBLEMS=$((PROBLEMS + 1))
+    PROBLEM_LIST="$PROBLEM_LIST• $*
+"
+}
+die()  {
+    printf '\n%sError:%s %s\n' "$RED" "$N" "$*" >&2
+    [ "$GUI" = 1 ] && gui_dialog stop OK "Setup stopped: $*" OK >/dev/null
+    exit 1
+}
+# The user chose to stop.
+quit_setup() { gui_bg_end; say ""; say "Setup stopped. Run it again any time to go on."; exit 1; }
+reset_counts() { PROBLEMS=0 WARNINGS=0 PROBLEM_LIST=""; }
 
-interactive() { [ "$ASSUME_YES" = 0 ] && [ -r /dev/tty ]; }
+interactive() { [ "$ASSUME_YES" = 0 ] && { [ "$GUI" = 1 ] || [ -r /dev/tty ]; }; }
+
+# Leading spaces off, for Mac windows.
+trim() { printf '%s' "${1#"${1%%[! ]*}"}"; }
+# A path with ~ for the home folder, for messages.
+tildify() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
 
 # ask "Question?" [y|n]: returns 0 for yes. --yes takes the default.
 ask() {
-    local q="$1" def="${2:-y}" hint ans
+    local q="$1" def="${2:-y}" hint ans d=No
     [ "$def" = y ] && hint="[Y/n]" || hint="[y/N]"
     if ! interactive; then
         printf '%s %s %s\n' "$q" "$hint" "$def"
         [ "$def" = y ]
         return
     fi
+    if [ "$GUI" = 1 ]; then
+        [ "$def" = y ] && d=Yes
+        if ans="$(gui_dialog note "$d" "$(trim "$q")" No Yes)"; then
+            printf '%s %s %s\n' "$q" "$hint" "${ans:-No}"
+            [ "$ans" = Yes ]
+            return
+        fi
+        gui_failed
+    fi
     read -r -p "$q $hint " ans </dev/tty || ans=""
     case "${ans:-$def}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
 # input "Prompt" default: prints the answer (the prompt goes to the terminal).
+# With Mac windows, the default.
 input() {
     local ans
-    if ! interactive; then printf '%s\n' "$2"; return; fi
+    if ! interactive || [ "$GUI" = 1 ]; then printf '%s\n' "$2"; return; fi
     read -r -p "$1 [$2] " ans </dev/tty >/dev/tty 2>&1 || ans=""
     printf '%s\n' "${ans:-$2}"
 }
+
+# ------------------------------------------------------------- Mac windows --
+#
+# Questions and messages appear as Mac dialogs (AppleScript through
+# osascript), so nobody has to type in Terminal. Texts go to AppleScript as
+# arguments (argv), never inside the script, so they need no quoting.
+
+# display dialog: argv = message, default button, icon (note, caution, stop),
+# buttons. Prints the button clicked, or nothing for Esc.
+DIALOG_SCRIPT='set msg to item 1 of argv
+set def to item 2 of argv
+set icn to item 3 of argv
+set btns to items 4 thru -1 of argv
+activate
+try
+with timeout of 86400 seconds
+if icn is "stop" then
+set r to display dialog msg with title "Match3D Reborn Setup" buttons btns default button def with icon stop
+else if icn is "caution" then
+set r to display dialog msg with title "Match3D Reborn Setup" buttons btns default button def with icon caution
+else
+set r to display dialog msg with title "Match3D Reborn Setup" buttons btns default button def with icon note
+end if
+end timeout
+on error number -128
+return ""
+end try
+return button returned of r'
+
+# choose file: argv = prompt. Prints the POSIX path, or nothing.
+CHOOSE_FILE_SCRIPT='activate
+try
+set f to choose file with prompt (item 1 of argv) default location (path to downloads folder)
+on error number -128
+return ""
+end try
+return POSIX path of f'
+
+# choose from list: argv = prompt, items. Prints the item chosen, or nothing.
+CHOOSE_LIST_SCRIPT='set p to item 1 of argv
+set l to items 2 thru -1 of argv
+activate
+set r to choose from list l with title "Match3D Reborn Setup" with prompt p default items {item 1 of l} OK button name "Continue" cancel button name "Quit"
+if r is false then return ""
+return item 1 of r'
+
+# osa_args SCRIPT: OSA = osascript's arguments for SCRIPT inside an
+# "on run argv" handler, one -e per line.
+osa_args() {
+    local line
+    OSA=(-e "on run argv")
+    while IFS= read -r line; do OSA+=(-e "$line"); done <<EOF
+$1
+EOF
+    OSA+=(-e "end run")
+}
+
+# gui_dialog ICON DEFAULT MESSAGE BUTTON...: prints the button clicked. Fails
+# if osascript can't show windows (then the caller asks in Terminal).
+gui_dialog() {
+    local icon="$1" def="$2" msg="$3"
+    shift 3
+    gui_bg_end
+    osa_args "$DIALOG_SCRIPT"
+    osascript "${OSA[@]}" "$msg" "$def" "$icon" "$@" 2>/dev/null
+}
+
+gui_info() { [ "$GUI" = 1 ] && gui_dialog note OK "$1" OK >/dev/null; return 0; }
+
+# Mac windows don't work (an ssh session, say): ask in Terminal instead.
+gui_failed() {
+    GUI=0
+    warn "Mac windows can't be shown here, so the questions come in Terminal"
+}
+
+gui_choose_file() {  # gui_choose_file PROMPT
+    gui_bg_end
+    osa_args "$CHOOSE_FILE_SCRIPT"
+    osascript "${OSA[@]}" "$1" 2>/dev/null
+}
+
+gui_choose() {  # gui_choose PROMPT ITEM...
+    gui_bg_end
+    osa_args "$CHOOSE_LIST_SCRIPT"
+    osascript "${OSA[@]}" "$@" 2>/dev/null
+}
+
+# gui_bg ICON DEFAULT MESSAGE BUTTON...: the same dialog, left open while the
+# patcher works on. gui_bg_answer succeeds once a button is clicked, with the
+# button in GUI_BG_ANSWER (no subshell: it keeps track of the window);
+# gui_bg_end closes it.
+gui_bg() {
+    local icon="$1" def="$2" msg="$3"
+    shift 3
+    gui_bg_end
+    tmpdir
+    GUI_BG_OUT="$TMP/dialog-answer"
+    : >"$GUI_BG_OUT"
+    osa_args "$DIALOG_SCRIPT"
+    osascript "${OSA[@]}" "$msg" "$def" "$icon" "$@" >"$GUI_BG_OUT" 2>/dev/null &
+    GUI_BG_PID=$!
+}
+
+gui_bg_answer() {
+    [ -n "$GUI_BG_PID" ] || return 1
+    if [ ! -s "$GUI_BG_OUT" ] && kill -0 "$GUI_BG_PID" 2>/dev/null; then return 1; fi
+    wait "$GUI_BG_PID" 2>/dev/null
+    GUI_BG_PID=""
+    GUI_BG_ANSWER="$(head -1 "$GUI_BG_OUT")"
+}
+
+gui_bg_end() {
+    [ -n "$GUI_BG_PID" ] || return 0
+    kill "$GUI_BG_PID" 2>/dev/null
+    wait "$GUI_BG_PID" 2>/dev/null
+    GUI_BG_PID=""
+}
+
+# A window that says what the patcher is busy with; the next window or
+# gui_done closes it. Its OK button only hides it.
+gui_busy() { [ "$GUI" = 1 ] && gui_bg note OK "$1" OK; return 0; }
+gui_done() { gui_bg_end; }
 
 usage() {
     cat <<EOF
@@ -109,9 +272,10 @@ Usage: bash m3dr-patcher-macos [command] [options]
 
 Commands:
   (none)      install if Match3D Reborn isn't set up yet, otherwise check it
+              (in Mac windows: a menu with check, start, report and remove)
   install     set everything up: Wine 11.23 with the patched ntdll.dll,
-              DXVK-macOS, the Wine prefix, the patches, and the app
-              "$APP_NAME" in ~/Applications
+              DXVK-macOS, the Wine prefix, the patches, and the apps
+              "$APP_NAME" and "$SETUP_APP_NAME" in ~/Applications
   run         start the game (same as opening the app)
   check       check the setup and whether the current game build still matches
               the patches (nothing is changed)
@@ -133,7 +297,8 @@ Options:
                       downloading the newest release
   --wine-tarball FILE use a local wine-devel-11.23-macos-x64.tar.xz
   --offline           don't download anything; use what was downloaded before
-  -y, --yes           answer every question with its default
+  --no-gui            ask in Terminal instead of Mac windows
+  -y, --yes           answer every question with its default (no windows)
   --version           print the version
 
 Game download: $SITE    Bugs: $ISSUES
@@ -145,7 +310,7 @@ EOF
 have() { command -v "$1" >/dev/null 2>&1; }
 is_mac() { [ "$(uname -s)" = Darwin ]; }
 
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; [ -n "$UNPACK" ] && rm -rf "$UNPACK"; }
+cleanup() { gui_bg_end; [ -n "$TMP" ] && rm -rf "$TMP"; [ -n "$UNPACK" ] && rm -rf "$UNPACK"; return 0; }
 trap cleanup EXIT
 
 tmpdir() { [ -n "$TMP" ] || TMP="$(mktemp -d "${TMPDIR:-/tmp}/m3dr.XXXXXX")" || die "can't create a temporary folder"; }
@@ -242,6 +407,22 @@ python_choices() {
 # again. Returns 1 if the user gives up (Enter) before that.
 wait_for_python() {
     local start=$SECONDS hinted=0 ans t
+    if [ "$GUI" = 1 ]; then
+        gui_bg note "Stop waiting" "Waiting for Python…
+
+This window closes by itself once Python is installed." "Stop waiting"
+        while ! find_python; do
+            if gui_bg_answer; then
+                ans="$GUI_BG_ANSWER"
+                [ "$ans" = "Stop waiting" ] && return 1
+                gui_bg note "Stop waiting" "Waiting for Python…" "Stop waiting"
+            fi
+            sleep 3
+        done
+        gui_done
+        ok "python3 found: $PY"
+        return 0
+    fi
     say ""
     say "  Waiting for python3. This continues by itself once it's installed;"
     say "  press Enter to stop waiting."
@@ -273,18 +454,41 @@ install_private_python() {
     mkdir -p "$M3DR_HOME" || return 1
     tmp="$(mktemp -d "$M3DR_HOME/.python.XXXXXX")" || return 1
     info "downloading Python $MAC_PY_VERSION (25 MB) from github.com/astral-sh/python-build-standalone"
+    gui_busy "Downloading Python $MAC_PY_VERSION (25 MB)…"
     if fetch "$MAC_PY_BASE/$file" "$tmp/python.tar.gz" && [ "$(sha256 "$tmp/python.tar.gz")" = "$sha" ] \
         && tar -xzf "$tmp/python.tar.gz" -C "$tmp" && [ -x "$tmp/python/bin/python3" ]; then
-        rm -rf "$M3DR_HOME/python" && mv "$tmp/python" "$M3DR_HOME/python" || { rm -rf "$tmp"; return 1; }
+        rm -rf "$M3DR_HOME/python" && mv "$tmp/python" "$M3DR_HOME/python" || { rm -rf "$tmp"; gui_done; return 1; }
         rm -rf "$tmp"
+        gui_done
         unquarantine "$M3DR_HOME/python"
         find_python && [ "$PY" = "$M3DR_HOME/python/bin/python3" ] && { ok "Python $MAC_PY_VERSION installed in $M3DR_HOME/python"; return 0; }
         warn "the downloaded Python doesn't start"
         return 1
     fi
     rm -rf "$tmp"
+    gui_done
     warn "couldn't download Python (or its checksum didn't match)"
     return 1
+}
+
+# Mac windows when the private Python can't be had: python.org or Apple's
+# Command Line Tools, then wait for it.
+gui_python_choices() {
+    local ans
+    ans="$(gui_dialog caution "Open python.org" "Python couldn't be downloaded (is the Mac online?). The setup needs it.
+
+Other ways to get it (either works):
+• the installer from python.org (macOS 64-bit universal2, keep its default options)
+• Apple's Command Line Tools (free, about 1 GB)
+
+The setup goes on by itself once Python is installed." "Quit" "Apple's tools" "Open python.org")" || return 1
+    case "$ans" in
+        "Open python.org") open "$PYTHON_ORG" >/dev/null 2>&1 ;;
+        "Apple's tools") xcode-select --install >/dev/null 2>&1 ;;
+        *) quit_setup ;;
+    esac
+    wait_for_python && return 0
+    quit_setup
 }
 
 ensure_python() {
@@ -294,7 +498,9 @@ ensure_python() {
     say "  The patcher and the in-game TV helper need python3, which macOS doesn't have"
     say "  yet. The patcher can put a private copy into its own folder: nothing else on"
     say "  your Mac changes, and no password is needed."
-    if ask "  Download Python $MAC_PY_VERSION (25 MB) now?" y && install_private_python; then return 0; fi
+    # The list of what gets added (show_plan) already named it.
+    if { [ "$PLANNED" = 1 ] || ask "  Download Python $MAC_PY_VERSION (25 MB) now?" y; } && install_private_python; then return 0; fi
+    if [ "$GUI" = 1 ]; then gui_python_choices && return 0; fi
     say ""
     say "  Another way is Apple's Command Line Tools (free, about 1 GB, an Apple installer)."
     if interactive && ask "  Open Apple's installer for the Command Line Tools now?" y; then
@@ -328,12 +534,15 @@ check_mac() {
     local v major minor
     v="$(sw_vers -productVersion 2>/dev/null)"
     major="${v%%.*}" minor="$(printf '%s' "$v" | cut -d. -f2)"
+    MAC_MAJOR="${major:-0}" MAC_DESC="macOS ${v:-(unknown version)}"
     if [ -z "$v" ]; then warn "couldn't read the macOS version"
     elif [ "$major" -lt 10 ] || { [ "$major" = 10 ] && [ "${minor:-0}" -lt 15 ]; }; then
         bad "macOS $v is too old: Wine 11 needs macOS 10.15 (Catalina) or newer"
+        MAC_TOO_OLD=1
     elif [ "$major" = 10 ]; then warn "macOS $v: Wine 11 should run, but DXVK/MoltenVK work best on macOS 11 or newer"
     else ok "macOS $v"; fi
     if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        MAC_DESC="$MAC_DESC on Apple Silicon"
         if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
             ok "Apple Silicon, Rosetta 2 installed (Wine runs through it)"
         else
@@ -341,6 +550,7 @@ check_mac() {
             NEED_ROSETTA=1
         fi
     else
+        MAC_DESC="$MAC_DESC on an Intel Mac"
         ok "Intel Mac"
     fi
 }
@@ -352,7 +562,20 @@ ensure_rosetta() {
     say "  Installing it means agreeing to Apple's license for it. The command is:"
     say "    sudo softwareupdate --install-rosetta --agree-to-license"
     say "  (sudo asks for your Mac password.)"
-    if ask "  Install Rosetta 2 now?" y; then
+    if [ "$GUI" = 1 ]; then
+        ask "Install Rosetta 2 now?
+
+Apple's Rosetta 2 lets this Mac run Intel programs such as Wine. Installing it means agreeing to Apple's license for Rosetta. macOS then asks for your Mac password." y \
+            || die "Wine can't run without Rosetta 2. Run the setup again to install it."
+        gui_busy "Installing Rosetta 2…"
+        # macOS's own password window, instead of sudo in Terminal.
+        osascript -e 'do shell script "/usr/sbin/softwareupdate --install-rosetta --agree-to-license" with prompt "Match3D Reborn Setup installs Apple'\''s Rosetta 2." with administrator privileges' >/dev/null 2>&1 \
+            || die "Rosetta 2 wasn't installed. Run the setup again, or install it from Terminal: softwareupdate --install-rosetta"
+        gui_done
+        /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || die "Rosetta 2 still doesn't work. Restart the Mac and run the setup again."
+        PROBLEMS=$((PROBLEMS - 1)) NEED_ROSETTA=0
+        ok "Rosetta 2 installed"
+    elif ask "  Install Rosetta 2 now?" y; then
         sudo softwareupdate --install-rosetta --agree-to-license </dev/tty || die "Rosetta 2 wasn't installed. Run the command above, then run the patcher again."
         /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || die "Rosetta 2 still doesn't work. Restart the Mac and run the patcher again."
         PROBLEMS=$((PROBLEMS - 1)) NEED_ROSETTA=0
@@ -373,7 +596,9 @@ get_patch() {
     tmpdir
     local cur="$M3DR_HOME/patch" want got src=""
     mkdir -p "$M3DR_HOME" || die "can't create $M3DR_HOME"
-    [ -z "$PATCH_SRC" ] && [ -f "$SELF_DIR/patch/VERSION" ] && PATCH_SRC="$SELF_DIR/patch"
+    # A test kit's "patch" folder next to this script; not the one the patcher
+    # downloaded, next to its own copy that the Setup app runs.
+    [ -z "$PATCH_SRC" ] && [ -f "$SELF_DIR/patch/VERSION" ] && [ ! "$SELF_DIR/patch" -ef "$cur" ] && PATCH_SRC="$SELF_DIR/patch"
     if [ -n "$PATCH_SRC" ]; then
         if [ -d "$PATCH_SRC" ]; then src="$(cd "$PATCH_SRC" && pwd -P)"
         elif [ -f "$PATCH_SRC" ]; then
@@ -528,6 +753,56 @@ game_download_ready() {
     return 0
 }
 
+# Mac windows: the user picks the game's ZIP, or Match3D Reborn.exe in its
+# folder. Sets found (get_game's) like find_game_downloads' lines.
+gui_pick_game() {
+    local p
+    p="$(gui_choose_file "Choose the game's ZIP file, or “$GAME_EXE” in the game's folder:")"
+    [ -n "$p" ] || return 1
+    case "$p" in
+        *"/$GAME_EXE")
+            p="$(dirname "$p")"
+            is_game_dir "$p" && { found="dir $p"; return 0; } ;;
+        *.zip | *.ZIP)
+            "$PY" -c 'import sys, zipfile
+sys.exit(not any(n.endswith("Match3D Reborn.exe") for n in zipfile.ZipFile(sys.argv[1]).namelist()))' "$p" 2>/dev/null \
+                && { found="zip $p"; return 0; } ;;
+    esac
+    gui_dialog caution OK "That isn't Match3D Reborn: choose the ZIP from the game's website, or “$GAME_EXE” in an unpacked game folder." OK >/dev/null
+    return 1
+}
+
+# Mac windows: open the website, then wait in a window that closes by itself
+# once the download is complete. Fails if windows can't be shown.
+gui_find_game() {
+    local ans wait_msg
+    ans="$(gui_dialog note "Open the website" "Next, download the game: Match3D Reborn for Windows (there is no Mac version).
+
+On the game's website, click “Download for Windows”. Don't unpack the ZIP: the setup finds it in Downloads and does the rest. If macOS asks for access to your Downloads folder, click Allow." "Quit" "I have it already…" "Open the website")" || return 1
+    case "$ans" in
+        "Open the website") is_mac && open "$SITE" >/dev/null 2>&1 ;;
+        "I have it already…") gui_pick_game && return 0 ;;
+        *) quit_setup ;;
+    esac
+    wait_msg="Waiting for the download…
+
+Click “Download for Windows” on the game's website ($SITE). This window closes by itself once the download has finished."
+    gui_bg note "Choose it myself…" "$wait_msg" "Quit" "Choose it myself…"
+    while :; do
+        found="$(game_download_ready)"
+        [ -n "$found" ] && { gui_done; return 0; }
+        if gui_bg_answer; then
+            ans="$GUI_BG_ANSWER"
+            case "$ans" in
+                "Quit") quit_setup ;;
+                "Choose it myself…") gui_pick_game && return 0 ;;
+            esac
+            gui_bg note "Choose it myself…" "$wait_msg" "Quit" "Choose it myself…"
+        fi
+        sleep 2
+    done
+}
+
 get_game() {
     step "Getting Match3D Reborn"
     say "  The patcher needs the Windows version of Match3D Reborn (there is no Mac"
@@ -537,6 +812,11 @@ get_game() {
     say "  Terminal may read your Downloads folder: allow it.)"
     local found="" kind path folder dest
     found="$(find_game_downloads | head -1)"
+    if [ -z "$found" ] && [ "$GUI" = 1 ]; then
+        say ""
+        say "  Waiting for the download (see the window that opened)..."
+        gui_find_game || gui_failed
+    fi
     if [ -z "$found" ]; then
         if is_mac && interactive && ask "  Open the website in your browser now?" y; then open "$SITE" >/dev/null 2>&1; fi
         interactive || die "Match3D Reborn not found. Download it from $SITE, then run: bash m3dr-patcher-macos --game-dir FOLDER"
@@ -574,7 +854,14 @@ get_game() {
             ok "$dest already has the game; using it"
         else
             info "unpacking (this takes a minute)..."
+            gui_busy "Unpacking the game into $(tildify "$dest")… This takes a few minutes."
             extract_game_zip "$path" "$dest" || die "couldn't unpack $path"
+            gui_done
+            is_game_dir "$dest" && case "$path" in
+                "$HOME/Downloads"/*)
+                    ask "  Delete the downloaded ZIP ($(basename "$path"), $(du -k "$path" | awk '{printf "%.1f GB", $1 / 1048576}'))? The game is unpacked now, so it isn't needed any more." y \
+                        && rm -f "$path" && ok "deleted $path" ;;
+            esac
         fi
         GAME_DIR="$(cd "$dest" && pwd -P)"
     else
@@ -596,7 +883,7 @@ get_game() {
 
 find_ffmpeg() {
     local p
-    for p in "$FFMPEG" /opt/homebrew/bin/ffmpeg /usr/local/bin/ffmpeg "$(command -v ffmpeg 2>/dev/null)"; do
+    for p in "$FFMPEG" "$M3DR_HOME/ffmpeg/ffmpeg" /opt/homebrew/bin/ffmpeg /usr/local/bin/ffmpeg "$(command -v ffmpeg 2>/dev/null)"; do
         [ -n "$p" ] && [ -x "$p" ] && { FFMPEG="$p"; return 0; }
     done
     FFMPEG=""
@@ -611,16 +898,61 @@ find_brew() {
     return 1
 }
 
+# The private ffmpeg build needs macOS 12 or newer.
+private_ffmpeg_ok() { [ "$TEST_LINUX" = 1 ] || [ "$MAC_MAJOR" -ge 12 ] 2>/dev/null; }
+
+# Downloads a static ffmpeg into $M3DR_HOME/ffmpeg (no Homebrew needed).
+install_private_ffmpeg() {
+    local file sha tmp
+    private_ffmpeg_ok || return 1
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then file="$MAC_FF_ARM" sha="$MAC_FF_ARM_SHA"
+    else file="$MAC_FF_X64" sha="$MAC_FF_X64_SHA"; fi
+    mkdir -p "$M3DR_HOME" || return 1
+    tmp="$(mktemp -d "$M3DR_HOME/.ffmpeg.XXXXXX")" || return 1
+    info "downloading ffmpeg $MAC_FF_VERSION (30 MB) from ffmpeg.martin-riedl.de"
+    gui_busy "Downloading ffmpeg $MAC_FF_VERSION (30 MB), for links on the in-game TVs…"
+    if fetch "$MAC_FF_BASE/$file" "$tmp/ffmpeg.zip" && [ "$(sha256 "$tmp/ffmpeg.zip")" = "$sha" ] \
+        && unzip -q -o "$tmp/ffmpeg.zip" -d "$tmp" && [ -f "$tmp/ffmpeg" ] && chmod +x "$tmp/ffmpeg" \
+        && mkdir -p "$M3DR_HOME/ffmpeg" && mv -f "$tmp/ffmpeg" "$M3DR_HOME/ffmpeg/ffmpeg"; then
+        rm -rf "$tmp"
+        gui_done
+        unquarantine "$M3DR_HOME/ffmpeg"
+        if is_mac && ! "$M3DR_HOME/ffmpeg/ffmpeg" -version >/dev/null 2>&1; then
+            warn "the downloaded ffmpeg doesn't start"
+            return 1
+        fi
+        FFMPEG="$M3DR_HOME/ffmpeg/ffmpeg"
+        ok "ffmpeg $MAC_FF_VERSION installed in $(tildify "$M3DR_HOME/ffmpeg")"
+        return 0
+    fi
+    rm -rf "$tmp"
+    gui_done
+    warn "couldn't download ffmpeg (or its checksum didn't match)"
+    return 1
+}
+
 # fix: offer to install what's missing (install/update), else only report.
 check_deps() {  # check_deps [fix]
     step "Checking what the game needs"
-    local brew
+    local brew=""
     ok "python3: $PY (patcher, TV download helper)"
     if find_ffmpeg; then
         ok "ffmpeg: $FFMPEG (TV download helper)"
-    elif brew="$(find_brew)" && [ "${1:-}" = fix ] && ask "  ffmpeg is missing (TVs need it to play links). Install it with Homebrew (brew install ffmpeg)?" y; then
+        return 0
+    fi
+    if [ "${1:-}" = fix ] && private_ffmpeg_ok \
+        && { [ "$PLANNED" = 1 ] || ask "  ffmpeg is missing (TVs need it to play links). Download ffmpeg $MAC_FF_VERSION (30 MB) into the patcher's folder?" y; } \
+        && install_private_ffmpeg; then
+        return 0
+    fi
+    brew="$(find_brew)"
+    if [ -n "$brew" ] && [ "${1:-}" = fix ] && ask "  ffmpeg is missing (TVs need it to play links). Install it with Homebrew (brew install ffmpeg)?" y; then
+        gui_busy "Installing ffmpeg with Homebrew… This can take a while."
         "$brew" install ffmpeg && find_ffmpeg && ok "ffmpeg installed: $FFMPEG" || bad "installing ffmpeg failed: TVs won't play links (run: brew install ffmpeg)"
-    elif [ -n "${brew:-}" ]; then
+        gui_done
+    elif private_ffmpeg_ok; then
+        bad "ffmpeg is missing: TVs won't play links. Run the setup again to download it"
+    elif [ -n "$brew" ]; then
         bad "ffmpeg is missing: TVs won't play links. Install it with: brew install ffmpeg"
     else
         bad "ffmpeg is missing: TVs won't play links. Install Homebrew (https://brew.sh), then: brew install ffmpeg"
@@ -660,9 +992,17 @@ EOF
 # Waits until nothing runs in the prefix: replacing DLLs under a running game
 # can crash it.
 wait_wine_free() {
+    local ans
     while prefix_in_use "$PREFIX"; do
         interactive || die "Match3D Reborn (or another program on its Wine) is running. Close it and run the patcher again."
         say "  Match3D Reborn is running. Quit the game (and its launcher), then press Enter."
+        if [ "$GUI" = 1 ]; then
+            if ans="$(gui_dialog caution Continue "Match3D Reborn is running. Quit the game (and its launcher), then click Continue." Quit Continue)"; then
+                [ "$ans" = Continue ] || quit_setup
+                continue
+            fi
+            gui_failed
+        fi
         read -r _ </dev/tty
     done
 }
@@ -684,13 +1024,15 @@ ensure_wine() {
         if [ -n "$WINE_TARBALL" ]; then tarball="$WINE_TARBALL"
         else
             [ "$OFFLINE" = 1 ] && die "Wine isn't installed and --offline was given"
-            info "downloading Wine ${MAC_WINE_VERSION#wine-} for macOS (220 MB) from github.com/Gcenx/macOS_Wine_builds"
+            info "downloading Wine ${MAC_WINE_VERSION#wine-} for macOS (226 MB) from github.com/Gcenx/macOS_Wine_builds"
+            gui_busy "Downloading Wine ${MAC_WINE_VERSION#wine-} (226 MB)… This takes a few minutes."
             tarball="$TMP/wine.tar.xz"
             fetch "$MAC_WINE_URL" "$tarball" || die "Wine download failed: $MAC_WINE_URL"
         fi
         [ "$(sha256 "$tarball")" = "$MAC_WINE_SHA" ] || die "the Wine download is damaged or a different build (checksum mismatch)"
         UNPACK="$(mktemp -d "$M3DR_HOME/.unpack.XXXXXX")" || die "can't write to $M3DR_HOME"
         info "unpacking Wine..."
+        gui_busy "Unpacking Wine (1 GB)…"
         # Linux's GNU tar warns about the archive's macOS file flags; harmless.
         if is_mac; then tar -xJf "$tarball" -C "$UNPACK" || die "couldn't unpack Wine"
         else tar -xJf "$tarball" -C "$UNPACK" 2>/dev/null || die "couldn't unpack Wine"; fi
@@ -708,6 +1050,7 @@ print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "$U
             v="$("$WINE_DIR/bin/wine" --version 2>/dev/null)"
             [ "$v" = "$MAC_WINE_VERSION" ] || die "Wine was unpacked but doesn't start ($WINE_DIR/bin/wine). On Apple Silicon, check that Rosetta 2 is installed."
         fi
+        gui_done
         ok "Wine ${MAC_WINE_VERSION#wine-} installed in $WINE_DIR"
     fi
     ensure_ntdll
@@ -830,9 +1173,11 @@ apply_patches() {
     wait_wine_free
     if [ ! -f "$PREFIX/system.reg" ]; then
         info "creating the Wine prefix $PREFIX (takes a minute or two)"
+        gui_busy "Creating the Windows folder for the game (a Wine prefix)… This takes a minute or two."
         mkdir -p "$PREFIX" || die "can't create $PREFIX"
         wine_in wineboot -u >/dev/null 2>&1
         wineserver_wait
+        gui_done
         [ -f "$PREFIX/system.reg" ] || die "couldn't create the Wine prefix $PREFIX (try: bash m3dr-patcher-macos report)"
     fi
     mkdir -p "$M3DR_HOME/tv"
@@ -942,22 +1287,19 @@ d3d11.enableRtOutputNanFixup = True
 EOF
 }
 
-# A small app in ~/Applications that starts the launcher, so the game opens
-# from Launchpad, Spotlight or the Dock.
-write_app() {
-    local app="$APP_DIR/$APP_NAME.app"
-    mkdir -p "$app/Contents/MacOS" || { warn "couldn't create $app"; return 1; }
-    cat >"$app/Contents/Info.plist" <<EOF
+# write_plist APP EXECUTABLE ID NAME: the Info.plist of a small app.
+write_plist() {
+    cat >"$1/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
-	<string>match3d-reborn</string>
+	<string>$2</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.kinragiez.m3dr-unix-patcher.launcher</string>
+	<string>io.github.kinragiez.m3dr-unix-patcher.$3</string>
 	<key>CFBundleName</key>
-	<string>$APP_NAME</string>
+	<string>$4</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -969,6 +1311,13 @@ write_app() {
 </dict>
 </plist>
 EOF
+}
+
+# A small app in ~/Applications that starts the launcher, so the game opens
+# from Launchpad, Spotlight or the Dock.
+write_app() {
+    local app="$APP_DIR/$APP_NAME.app"
+    mkdir -p "$app/Contents/MacOS" && write_plist "$app" match3d-reborn launcher "$APP_NAME" || { warn "couldn't create $app"; return 1; }
     {
         printf '#!/bin/bash\n'
         printf '# Starts Match3D Reborn through Wine. Written by m3dr-patcher-macos.\n'
@@ -976,6 +1325,44 @@ EOF
         printf 'nohup "$launcher" >/dev/null 2>&1 </dev/null &\n'
     } >"$app/Contents/MacOS/match3d-reborn" && chmod +x "$app/Contents/MacOS/match3d-reborn" || { warn "couldn't write $app"; return 1; }
     ok "app: $app (Launchpad and Spotlight find it as \"$APP_NAME\")"
+}
+
+# "Match3D Reborn Setup" in ~/Applications: runs this patcher again in Mac
+# windows (check, repair, update, start, report, remove), without Terminal.
+# It fetches the newest patcher from GitHub first, and keeps a copy in
+# $M3DR_HOME for when the Mac is offline. Its output goes to logs/setup.log.
+write_setup_app() {
+    local app="$APP_DIR/$SETUP_APP_NAME.app" copy="$M3DR_HOME/m3dr-patcher-macos" exe
+    if [ ! "$SELF" -ef "$copy" ]; then
+        cp "$SELF" "$copy.new" && mv -f "$copy.new" "$copy" || { warn "couldn't copy the patcher to $copy"; return 1; }
+    fi
+    mkdir -p "$app/Contents/MacOS" && write_plist "$app" m3dr-setup setup "$SETUP_APP_NAME" || { warn "couldn't create $app"; return 1; }
+    exe="$app/Contents/MacOS/m3dr-setup"
+    {
+        printf '#!/bin/bash\n'
+        printf '# Checks, repairs and updates Match3D Reborn in Mac windows. Written by m3dr-patcher-macos.\n'
+        printf 'home=%q\n' "$M3DR_HOME"
+        printf 'url=%q\n' "$LATEST/m3dr-patcher-macos"
+        cat <<'EOF'
+script="$home/m3dr-patcher-macos"
+mkdir -p "$home/logs"
+# version FILE: a patcher's PATCHER_VERSION as a number (1.2.0 = 1002000).
+version() {
+    local v IFS=.
+    v="$(sed -n 's/^PATCHER_VERSION="\([0-9.]*\).*/\1/p' "$1" 2>/dev/null | head -1)"
+    set -- $v
+    echo $((10#${1:-0} * 1000000 + 10#${2:-0} * 1000 + 10#${3:-0}))
+}
+# The newest patcher from GitHub, unless the copy here is newer (a test build).
+if /usr/bin/curl -fsSL --connect-timeout 10 -o "$script.new" "$url" && /bin/bash -n "$script.new" 2>/dev/null \
+    && [ "$(version "$script.new")" -ge "$(version "$script")" ]; then
+    mv -f "$script.new" "$script"
+fi
+rm -f "$script.new"
+exec /bin/bash "$script" --gui >"$home/logs/setup.log" 2>&1 </dev/null
+EOF
+    } >"$exe.new" && chmod +x "$exe.new" && mv -f "$exe.new" "$exe" || { warn "couldn't write $app"; return 1; }
+    ok "app: $app (checks and updates the game without Terminal)"
 }
 
 # ----------------------------------------------------------------- checks --
@@ -1056,6 +1443,8 @@ check_launcher() {
     [ -x "$LAUNCHER" ] && ok "launcher: $LAUNCHER" || bad "the launcher is missing (run: bash m3dr-patcher-macos update)"
     if [ -x "$APP_DIR/$APP_NAME.app/Contents/MacOS/match3d-reborn" ]; then ok "app: $APP_DIR/$APP_NAME.app"
     else warn "the app \"$APP_NAME\" isn't in $APP_DIR (run: bash m3dr-patcher-macos update)"; fi
+    if [ -x "$APP_DIR/$SETUP_APP_NAME.app/Contents/MacOS/m3dr-setup" ]; then ok "app: $APP_DIR/$SETUP_APP_NAME.app"
+    else warn "the app \"$SETUP_APP_NAME\" isn't in $APP_DIR (run: bash m3dr-patcher-macos update)"; fi
 }
 
 check_runtime() {
@@ -1120,7 +1509,27 @@ summary() {
     step "Summary"
     if [ "$PROBLEMS" = 0 ] && [ "$WARNINGS" = 0 ]; then ok "everything looks right"
     elif [ "$PROBLEMS" = 0 ]; then ok "works; $WARNINGS warning(s) above"
-    else bad "$PROBLEMS problem(s) and $WARNINGS warning(s) above"; PROBLEMS=$((PROBLEMS - 1)); fi
+    else printf '  %s✗%s %s\n' "$RED" "$N" "$PROBLEMS problem(s) and $WARNINGS warning(s) above"; fi
+}
+
+# Whether GitHub has another patch than the one installed: an update.
+check_patch_update() {
+    step "Checking for updates"
+    UPDATE_AVAILABLE=0
+    [ "$OFFLINE" = 1 ] && { info "skipped (--offline)"; return 0; }
+    tmpdir
+    if ! fetch "$LATEST/$BUNDLE.sha256" "$TMP/latest.sha256" quiet; then info "couldn't reach GitHub"; return 0; fi
+    if [ "$(cut -d' ' -f1 "$TMP/latest.sha256")" = "$(cat "$M3DR_HOME/bundle.sha256" 2>/dev/null)" ]; then
+        ok "the patch is up to date"
+    else
+        UPDATE_AVAILABLE=1
+        info "an update for the patch is on GitHub"
+    fi
+}
+
+# The problems found, for a Mac window: without the Terminal commands.
+problem_text() {
+    printf '%s' "$PROBLEM_LIST" | sed -e 's/ *(run: [^)]*)//' -e 's/[.:] Run: .*$//' -e 's/[.:] Run the setup again.*$//'
 }
 
 # --------------------------------------------------------------- commands --
@@ -1142,8 +1551,99 @@ cmd_check() {
     check_launcher
     [ -n "$GAME_DIR" ] && is_game_dir "$GAME_DIR" && check_runtime
     check_last_session
+    [ "$CMD" = check ] && check_patch_update
     summary
     [ "$PROBLEMS" = 0 ]
+}
+
+# What gets added to this Mac, before anything is, with Quit / Set up. Sets
+# PLANNED, so the steps after it don't ask about each part again.
+show_plan() {
+    local NL=$'\n' add="" have="" need=700 free msg ans icon=note prefix
+    [ "$MAC_TOO_OLD" = 1 ] && die "$MAC_DESC is too old: Wine 11 needs macOS 10.15 (Catalina) or newer."
+    step "What this Mac needs"
+    if [ "$NEED_ROSETTA" = 1 ]; then
+        add="$add• Rosetta 2, from Apple: lets this Mac run Intel programs such as Wine. Installing it means agreeing to Apple's license for it; macOS asks for your password.$NL"
+    elif [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        have="$have• Rosetta 2$NL"
+    fi
+    if find_python; then have="$have• Python ($(tildify "$PY"))$NL"
+    else add="$add• Python $MAC_PY_VERSION (25 MB): runs the setup's helpers. A private copy, only for this game.$NL"; need=$((need + 100)); fi
+    if [ -f "$WINE_DIR/bin/wine" ] && [ "$(wine_dir_version "$WINE_DIR")" = "$MAC_WINE_VERSION" ]; then
+        have="$have• Wine ${MAC_WINE_VERSION#wine-}$NL"
+    else
+        add="$add• Wine ${MAC_WINE_VERSION#wine-} (226 MB download, 1 GB): runs Windows games on a Mac.$NL"; need=$((need + 1300))
+    fi
+    if [ -f "$M3DR_HOME/dxvk-macos-$MAC_DXVK_VERSION/x64/d3d11.dll" ]; then have="$have• DXVK-macOS$NL"
+    else add="$add• DXVK-macOS ${MAC_DXVK_VERSION%-async} (3 MB): draws the game's 3D graphics with Metal.$NL"; fi
+    if find_ffmpeg; then have="$have• ffmpeg ($(tildify "$FFMPEG"))$NL"
+    elif private_ffmpeg_ok; then add="$add• ffmpeg $MAC_FF_VERSION (30 MB): plays links on the in-game TVs.$NL"; need=$((need + 100))
+    else add="$add• ffmpeg, for links on the in-game TVs (optional; on this macOS, install it with Homebrew).$NL"; fi
+    add="$add• The Match3D Reborn patch (1 MB): the fixes that make the game work under Wine.$NL"
+    prefix="${PREFIX:-$(conf PREFIX)}"
+    [ -f "${prefix:-$DEFAULT_PREFIX}/system.reg" ] || add="$add• A Windows folder for the game (a Wine prefix, 500 MB).$NL"
+    add="$add• The apps “$APP_NAME” and “$SETUP_APP_NAME” in Applications (in your home folder).$NL"
+    if find_game_dir; then have="$have• Match3D Reborn ($(tildify "$GAME_DIR"))$NL"
+    else
+        add="$add• Match3D Reborn itself: you download it from the game's website and the setup unpacks it (about 12 GB).$NL"
+        need=$((need + 20000))
+    fi
+    free="$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 {print int($4 / 1024)}')"
+    msg="This sets up Match3D Reborn, a Windows game, on this Mac ($MAC_DESC).${NL}${NL}To be added:$NL$add"
+    [ -z "$have" ] || msg="$msg${NL}Already here:$NL$have"
+    msg="$msg${NL}Disk space: about $(( (need + 1023) / 1024 )) GB needed"
+    if [ -n "$free" ]; then
+        msg="$msg, $((free / 1024)) GB free."
+        if [ "$free" -lt "$need" ]; then icon=caution; msg="$msg Free up some space first, or the setup may stop halfway."; fi
+    else msg="$msg."; fi
+    msg="$msg${NL}${NL}Everything stays in your home folder; only Rosetta is for the whole Mac. The setup takes 5 to 15 minutes and asks its questions in windows like this one: nothing to type in Terminal."
+    say "$msg" | sed 's/^/  /'
+    if [ "$GUI" = 1 ] && interactive; then
+        if ans="$(gui_dialog "$icon" "Set up" "$msg" Quit "Set up")"; then
+            [ "$ans" = "Set up" ] || quit_setup
+            PLANNED=1
+            return 0
+        fi
+        gui_failed
+    fi
+    ask "Set up Match3D Reborn?" y || quit_setup
+    PLANNED=1
+}
+
+# gui_result installed|updated|checked: the outcome in a Mac window, with a
+# button that starts the game.
+gui_result() {
+    [ "$GUI" = 1 ] || return 0
+    local NL=$'\n' msg ans icon=note def="Start the game"
+    case "$1" in
+        installed) msg="Match3D Reborn is set up.${NL}${NL}Start it any time with the app “$APP_NAME” (in Launchpad, or search for it with Spotlight). Log in as usual; the first start takes a little longer.${NL}${NL}To check or update the setup later, open “$SETUP_APP_NAME”." ;;
+        updated) msg="Match3D Reborn's setup is updated." ;;
+        *) msg="Match3D Reborn's setup looks right." ;;
+    esac
+    if [ "$PROBLEMS" -gt 0 ]; then
+        icon=caution def=Done
+        msg="$msg${NL}${NL}The check found problems:${NL}$(problem_text)${NL}${NL}For help, open “$SETUP_APP_NAME”, choose “Make a bug report” and send the file it makes with an issue on GitHub."
+    fi
+    [ -t 1 ] && msg="$msg${NL}${NL}You can close the Terminal window."
+    ans="$(gui_dialog "$icon" "$def" "$msg" Done "Start the game")" || return 0
+    [ "$ans" = "Start the game" ] && cmd_run_detached
+    return 0
+}
+
+# The Mac-window menu when Match3D Reborn is set up already. Sets CMD.
+gui_menu() {
+    local c
+    if ! c="$(gui_choose "Match3D Reborn is set up on this Mac. What would you like to do?" \
+        "Check for problems and updates" "Start Match3D Reborn" "Make a bug report" "Remove Match3D Reborn")"; then
+        gui_failed; CMD=check; return 0
+    fi
+    case "$c" in
+        "Check for problems and updates") CMD=check ;;
+        "Start Match3D Reborn") CMD=start ;;
+        "Make a bug report") CMD=report ;;
+        "Remove Match3D Reborn") CMD=uninstall ;;
+        *) say "Nothing to do."; exit 0 ;;
+    esac
 }
 
 # Everything after the game folder and the prefix are known.
@@ -1155,25 +1655,30 @@ setup() {  # setup install|update
     save_config
     write_launcher
     write_app
+    write_setup_app
     is_mac && unquarantine "$M3DR_HOME"
 }
 
 cmd_install() {
     load_config
     check_mac
+    show_plan
     ensure_rosetta
+    ensure_python
     get_patch
     find_game_dir || get_game
     prepare_prefix
     setup install
-    PROBLEMS=0 WARNINGS=0
+    reset_counts
     cmd_check
     say ""
     say "${B}Done.${N} Start the game with the app \"$APP_NAME\" (Launchpad, Spotlight, or"
     say "$APP_DIR), or run: bash m3dr-patcher-macos run"
     say "Log in to Match3D Reborn as usual. The first start takes longer (Wine sets itself up)."
+    say "To check or update it later, open the app \"$SETUP_APP_NAME\"."
     say "If something doesn't work: bash m3dr-patcher-macos report, and send the file it makes."
-    if is_mac && interactive && ask "Start Match3D Reborn now?" y; then cmd_run_detached; fi
+    if [ "$GUI" = 1 ]; then gui_result installed
+    elif is_mac && interactive && ask "Start Match3D Reborn now?" y; then cmd_run_detached; fi
 }
 
 cmd_update() {
@@ -1183,12 +1688,15 @@ cmd_update() {
     get_patch
     find_game_dir || die "the game folder is gone (${GAME_DIR:-unknown}). Run: bash m3dr-patcher-macos install --game-dir FOLDER"
     setup update
-    PROBLEMS=0 WARNINGS=0
+    reset_counts
     cmd_check
 }
 
+# Starts the game apart from Terminal: through its app, so closing Terminal
+# doesn't stop it.
 cmd_run_detached() {
-    nohup "$LAUNCHER" >/dev/null 2>&1 </dev/null &
+    if is_mac && [ -d "$APP_DIR/$APP_NAME.app" ] && open "$APP_DIR/$APP_NAME.app" 2>/dev/null; then :
+    else nohup "$LAUNCHER" >/dev/null 2>&1 </dev/null & fi
     ok "Match3D Reborn is starting (log: $LOG_DIR/wine.log)"
 }
 
@@ -1221,17 +1729,21 @@ cmd_renderer() {
 cmd_uninstall() {
     load_config
     say "The game files themselves are never touched."
-    local app="$APP_DIR/$APP_NAME.app"
+    local app="$APP_DIR/$APP_NAME.app" setup_app="$APP_DIR/$SETUP_APP_NAME.app"
     wait_wine_free
-    if [ -d "$app" ] && ask "Remove the app $app?" y; then rm -rf "$app" && ok "removed $app"; fi
-    if [ -n "$PREFIX" ] && [ -d "$PREFIX" ] && ask "Delete the Wine prefix $PREFIX (your game login and settings in Wine)?" n; then
+    if [ -d "$app" ] && ask "Remove the app “$APP_NAME” ($(tildify "$app"))?" y; then rm -rf "$app" && ok "removed $app"; fi
+    if [ -n "$PREFIX" ] && [ -d "$PREFIX" ] && ask "Delete the game's Windows folder, the Wine prefix $(tildify "$PREFIX")? It holds your game login and settings." n; then
         rm -rf "$PREFIX" && ok "deleted $PREFIX"
     fi
-    if [ -d "$M3DR_HOME" ] && ask "Delete Wine, DXVK, the TV helper, logs and settings ($M3DR_HOME)?" n; then
+    if [ -d "$M3DR_HOME" ] && ask "Delete Wine, DXVK, Python, ffmpeg, the TV helper, logs and settings ($(tildify "$M3DR_HOME"))?" n; then
         rm -rf "$M3DR_HOME" && ok "deleted $M3DR_HOME"
+        [ -d "$setup_app" ] && rm -rf "$setup_app" && ok "removed $setup_app (it needs those files)"
+    elif [ -d "$setup_app" ] && ask "Remove the app “$SETUP_APP_NAME” ($(tildify "$setup_app"))?" n; then
+        rm -rf "$setup_app" && ok "removed $setup_app"
     fi
     [ -d "$HOME/.cache/match3d-reborn-tv" ] && ask "Delete the TV video cache (~/.cache/match3d-reborn-tv)?" y \
         && rm -rf "$HOME/.cache/match3d-reborn-tv" && ok "deleted the TV video cache"
+    gui_info "Done. The game's own folder${GAME_DIR:+ ($(tildify "$GAME_DIR"))} wasn't touched: delete it in the Finder if you don't want it any more."
     return 0
 }
 
@@ -1271,6 +1783,14 @@ cmd_report() {
     tar -czf "$out.tar.gz" -C "$(dirname "$out")" "$(basename "$out")" && rm -rf "$out"
     ok "saved $out.tar.gz"
     warn "the logs can contain your Reborn user name, room names and local paths. Look through them before sharing."
+    if [ "$GUI" = 1 ]; then
+        is_mac && open -R "$out.tar.gz" >/dev/null 2>&1
+        [ "$(gui_dialog note Done "The report is saved as $(basename "$out").tar.gz in your home folder (the Finder window shows it).
+
+It can contain your Reborn user name, room names and folder names: look through it before you share it. To report a problem, open an issue on GitHub and attach the file." Done "Open GitHub")" = "Open GitHub" ] \
+            && is_mac && open "$ISSUES" >/dev/null 2>&1
+    fi
+    return 0
 }
 
 # ------------------------------------------------------------------- main --
@@ -1287,6 +1807,8 @@ while [ $# -gt 0 ]; do
         --wine-tarball) WINE_TARBALL="${2:?--wine-tarball needs a file}"; shift ;;
         --wine-dir) WINE_DIR="${2:?--wine-dir needs a folder}"; shift ;;  # development: an unpacked Wine 11.23
         --offline) OFFLINE=1 ;;
+        --gui) GUI_OPT=1 ;;      # the Setup app: Mac windows even without Terminal
+        --no-gui) GUI_OPT=0 ;;
         -y | --yes) ASSUME_YES=1 ;;
         *) usage >&2; die "unknown argument: $1" ;;
     esac
@@ -1294,32 +1816,64 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "${HOME:-}" ] || die "HOME isn't set"
+# Apps started from the Finder (the Setup app) get no locale; the messages
+# have “quotes” and • bullets.
+[ -n "${LANG:-}${LC_ALL:-}" ] || export LANG=en_US.UTF-8
 is_mac || [ "$TEST_LINUX" = 1 ] || die "this patcher is for macOS. On Linux, use m3dr-patcher from github.com/$REPO."
 [ -z "$WINE_DIR" ] || WINE_DIR="$(cd "$WINE_DIR" 2>/dev/null && pwd -P)" || die "no such folder: --wine-dir"
 
+# Mac windows: on a Mac's own screen (not over ssh), unless --no-gui or --yes.
+case "${GUI_OPT:-${M3DR_GUI:-auto}}" in
+    1) GUI=1 ;;
+    0) GUI=0 ;;
+    *) is_mac && have osascript && [ -z "${SSH_CONNECTION:-}" ] && GUI=1 ;;
+esac
+[ "$ASSUME_YES" = 1 ] && GUI=0
+
 say "${B}m3dr-patcher-macos $PATCHER_VERSION${N}: Match3D Reborn on macOS"
-ensure_python
+if [ -z "$CMD" ]; then
+    if ! installed; then CMD=install
+    elif [ "$GUI" = 1 ]; then gui_menu
+    else CMD=check; fi
+fi
+# A new install shows what it adds (Python among it) before it adds anything.
+[ "$CMD" = install ] || ensure_python
 case "$CMD" in
     report) cmd_report; exit 0 ;;
     run) load_config; cmd_run ;;
+    start) load_config; cmd_run_detached; exit 0 ;;
     renderer) load_config; cmd_renderer; exit $? ;;
     uninstall) cmd_uninstall; exit 0 ;;
 esac
 
-if [ -z "$CMD" ]; then
-    if installed; then CMD=check; else CMD=install; fi
-fi
-
 case "$CMD" in
     install) cmd_install ;;
-    update) cmd_update ;;
+    update) cmd_update; gui_result updated ;;
     check)
         load_config
         # The patch downloaded before, to compare files against.
         [ -f "$M3DR_HOME/patch/VERSION" ] && PATCH="$M3DR_HOME/patch"
         NTDLL_PATH="lib/wine/x86_64-windows/ntdll.dll"
         [ -n "$PATCH" ] && NTDLL_PATH="$(json_get "$PATCH/manifest.json" ntdll.path 2>/dev/null || echo "$NTDLL_PATH")"
-        if ! cmd_check; then
-            interactive && ask "Apply the patch again to fix what can be fixed?" y && { PROBLEMS=0 WARNINGS=0; cmd_update; }
+        gui_busy "Checking Match3D Reborn's setup…"
+        cmd_check; rc=$?
+        gui_done
+        if [ "$rc" != 0 ]; then
+            q="Apply the patch again to fix what can be fixed?"
+            [ "$GUI" = 1 ] && q="The check found problems:
+$(problem_text)
+
+Repair them now? This applies the patch again."
+        elif [ "$UPDATE_AVAILABLE" = 1 ]; then
+            q="An update for the patch is available. Update now?"
+        else
+            q=""
+        fi
+        if [ -n "$q" ] && interactive && ask "$q" y; then
+            reset_counts
+            cmd_update
+            gui_result updated
+        else
+            gui_result checked
         fi ;;
 esac

@@ -208,7 +208,8 @@ on Linux and it stuttered. `macos/m3dr-patcher-macos` sets up the game on Intel
 and Apple Silicon Macs (macOS 10.15 or newer; Apple Silicon runs it through Rosetta 2). It uses
 the same patch as Linux, Gcenx's WineHQ build of Wine 11.23 for macOS with the patched
 `ntdll.dll`, and DXVK-macOS 1.10.3 for Direct3D 11. There's no Lutris on the Mac: the patcher makes
-its own Wine prefix and an app, **Match3D Reborn**, in `~/Applications`.
+its own Wine prefix and two apps in `~/Applications`: **Match3D Reborn** starts the game, and
+**Match3D Reborn Setup** checks, updates, reports on or removes the setup, all without Terminal.
 
 Open Terminal (Applications > Utilities), paste this line and press Enter:
 
@@ -216,15 +217,21 @@ Open Terminal (Applications > Utilities), paste this line and press Enter:
 curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
 ```
 
-When the website opens, click **Download for Windows**: the patcher notices the download by
-itself. It fetches everything else it needs (Wine, DXVK, and a private Python if your Mac has
-none), creates the app and offers to start the game. Only installing Rosetta 2 on Apple Silicon
-asks for your password.
+That's the only thing you type. Everything after it happens in Mac windows:
+
+1. A window lists what the setup adds to your Mac (Rosetta 2, a private Python and ffmpeg if
+   the Mac has none, Wine, DXVK, the patch, the game's Windows folder, the apps), what's there
+   already, and the disk space it needs (about 21 GB with the game). Click **Set up**.
+2. Click **Open the website**, then **Download for Windows**. A window waits and closes by itself
+   once the download is complete.
+3. Wait for the rest (5 to 15 minutes); windows say what's happening. Only installing Rosetta 2
+   on Apple Silicon asks for your password.
+4. Click **Start the game** in the last window.
 
 It has the same commands as the Linux patcher, plus `run` (start the game) and `renderer`
 (switch between DXVK and Wine's own Direct3D). The TV picture probably won't show yet:
 DXVK-macOS lacks a feature the picture bridge needs. [macos/README.md](macos/README.md) is the
-testing guide, and [docs/macos.md](docs/macos.md) explains the Mac setup, what's known not to
+Mac guide (what your Mac needs, the install step by step, testing), and [docs/macos.md](docs/macos.md) explains the Mac setup, what's known not to
 work, and the other options:
 
 - **Intel Mac:** Boot Camp with Windows 10 is the safest, then a Windows VM (Parallels Desktop 26

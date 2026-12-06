@@ -1,7 +1,9 @@
 # Match3D Reborn on a Mac
 
 `m3dr-patcher-macos` sets up the Windows version of Match3D Reborn on a Mac with Wine 11.23 and the
-same patch as on Linux. It works on Intel Macs and on Apple Silicon (through Rosetta 2).
+same patch as on Linux. It works on Intel Macs and on Apple Silicon (through Rosetta 2). You start
+it with one line in Terminal; after that it asks everything in Mac windows, so there's nothing
+to type.
 
 **This is a test version.** On the first Mac test (Apple Silicon, A18 Pro) the game ran and
 rooms loaded, but their lighting was darker than on Linux and the game stuttered. More tests,
@@ -9,47 +11,72 @@ especially on other Macs, show how much of that is the setup and how much the ha
 [docs/macos.md](../docs/macos.md) explains the setup, what's known not to work, and the other ways
 to play on a Mac.
 
-## What it does
+## What your Mac needs
 
-1. Checks the Mac: macOS 10.15 or newer, and Rosetta 2 on Apple Silicon (it offers to install it).
-2. Gets python3: if the Mac has none, a private copy of Python 3.13 (python-build-standalone,
-   25 MB, checksum-pinned) goes into the patcher's own folder. No installer, no password.
-3. Finds the game: it opens match3d.top and waits until the ZIP is in Downloads (or Safari has
-   unpacked it), then unpacks it to `~/Games/Match3D-Reborn`.
-4. Downloads Wine 11.23 for macOS (Gcenx's WineHQ build, 220 MB) and puts the patch's
-   `ntdll.dll` into it. Without that file the game freezes at startup.
-5. Downloads DXVK-macOS 1.10.3 (Direct3D 11 through Vulkan and MoltenVK).
-6. Creates the Wine prefix `~/Games/match3d-reborn-prefix` and applies the patch: the TV video
-   fixes, the WASD fixes, the launcher settings, and a drive letter for the game folder.
-7. Creates the app **Match3D Reborn** in `~/Applications` (find it in Launchpad or Spotlight).
+- macOS 10.15 (Catalina) or newer; 11 or newer is better.
+- An Intel Mac, or Apple Silicon with Rosetta 2 (the setup installs it).
+- About 21 GB of free space while setting up: the game is about 12 GB, its ZIP needs room while
+  it's unpacked, Wine needs 1 GB and the game's Windows folder 500 MB.
+- An internet connection.
 
-Your game folder is never changed. The patcher's own files are in
-`~/Library/Application Support/m3dr-unix-patcher` (Wine, DXVK, the TV helper, logs, settings).
+The setup adds only what's missing, and shows the list first. Nothing changes before you click
+**Set up**:
+
+| What | Why | Size |
+| --- | --- | --- |
+| Rosetta 2 (Apple Silicon only), from Apple | Wine is an Intel program. The only part that needs your Mac password; installing it means agreeing to Apple's license for it | |
+| Python 3.13, a private copy (only if the Mac has none) | runs the setup's helpers and the TV download helper | 25 MB |
+| Wine 11.23 for macOS, with the patch's `ntdll.dll` | runs Windows games | 226 MB download, 1 GB |
+| DXVK-macOS 1.10.3 | draws the game's Direct3D 11 graphics with Metal | 3 MB |
+| ffmpeg 9.1, a private copy (only if the Mac has none) | plays links on the in-game TVs. Needs macOS 12; on older macOS, install it with Homebrew | 30 MB |
+| The Match3D Reborn patch | the fixes that make the game work under Wine | 1 MB |
+| A Wine prefix, `~/Games/match3d-reborn-prefix` | the game's Windows folder: your login and settings | 500 MB |
+| The apps **Match3D Reborn** and **Match3D Reborn Setup** | start the game; check, update or remove the setup | |
+| Match3D Reborn itself | you download it from the game's website; the setup unpacks it to `~/Games/Match3D-Reborn` | about 12 GB |
+
+Everything except Rosetta stays in your home folder. Python, ffmpeg, Wine and DXVK go into
+`~/Library/Application Support/m3dr-unix-patcher`, nowhere else, so they don't change other
+programs. Your game folder is never changed.
 
 ## Install
 
-1. Open Terminal (Applications > Utilities), paste this line and press Enter:
+1. Open **Terminal** (Applications > Utilities), paste this line and press Enter:
 
    ```bash
    curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
    ```
 
-2. When match3d.top opens in your browser, click **Download for Windows**. The patcher notices
-   the download by itself. If you downloaded the game before, it finds it straight away.
-3. Answer its questions; Enter takes the suggested answer. It may:
-   - on Apple Silicon, offer to install Rosetta 2 (asks for your Mac password);
-   - make macOS ask whether Terminal may access your Downloads folder. Allow it;
-   - offer to install ffmpeg with Homebrew. TVs need it to play links; everything else works
-     without it.
-4. At the end it offers to start the game. Later, start it from the app **Match3D Reborn**
-   (Launchpad, Spotlight) or with `bash m3dr-patcher-macos run`. The first start is slow: Rosetta
-   translates Wine, and DXVK compiles shaders. Log in as usual.
+   This is the only time you use Terminal. A downloaded app would need Apple's notarization
+   (a paid developer account), or a detour through System Settings to open it; a pasted line
+   doesn't.
 
-Paste the same line again to check the setup after a game update or to get a newer patch.
+2. A window lists what the setup adds (see above). Click **Set up**.
+3. Click **Open the website**, then **Download for Windows** on the game's website. Don't unpack
+   the ZIP. A window waits for the download and closes by itself once it's finished. If you have
+   the game already, click **I have it already…** and pick its ZIP or `Match3D Reborn.exe`. If
+   macOS asks whether Terminal may access your Downloads folder, click **Allow**.
+4. On Apple Silicon without Rosetta 2, click **Yes** to install it; macOS asks for your password.
+5. Windows show what the setup is doing (downloading Wine, creating the game's Windows folder…).
+   It takes 5 to 15 minutes. After unpacking the game it offers to delete the ZIP.
+6. The last window says the game is set up. Click **Start the game**, then log in as usual. The
+   first start is slow: Rosetta translates Wine, and DXVK compiles shaders.
 
-A test kit (a ZIP with `m3dr-patcher-macos` and a `patch` folder) works the same way: unpack it,
-open Terminal, type `cd ` (with a space), drag the `m3dr-mac-test` folder into the window, press
-Enter and run `bash m3dr-patcher-macos`. The patcher then uses the `patch` folder next to it.
+Later, start the game with the app **Match3D Reborn** (Launchpad or Spotlight). You can close
+Terminal.
+
+## Check, update, report, remove
+
+Open the app **Match3D Reborn Setup** (Launchpad or Spotlight). It fetches the newest patcher
+from GitHub and offers:
+
+- **Check for problems and updates**: checks the setup and the game build against the patch.
+  If something's wrong it offers to repair it; if there's a newer patch it offers to update.
+- **Start Match3D Reborn**.
+- **Make a bug report**: a `.tar.gz` in your home folder with the logs. Look through it before
+  sharing: it can contain your Reborn user name, room names and folder names.
+- **Remove Match3D Reborn**: asks about each part. The game folder is never touched.
+
+Pasting the install line again does the same.
 
 ## What to look at
 
@@ -59,16 +86,8 @@ Enter and run `bash m3dr-patcher-macos`. The patcher then uses the `patch` folde
 - TVs. **The TV picture probably won't show** with DXVK-macOS: it lacks the shared-texture
   locking (`IDXGIKeyedMutex`) that the game's video player uses. Note whether sound plays.
 
-Then run:
-
-```bash
-bash m3dr-patcher-macos check
-bash m3dr-patcher-macos report
-```
-
-`check` shows what the patch did in the last session. `report` makes a `.tar.gz` in your home
-folder with the logs. Look through it before sharing: it can contain your Reborn user name, room
-names and folder names.
+Then open **Match3D Reborn Setup** and choose **Check for problems and updates** (it shows what
+the patch did in the last session) and **Make a bug report**.
 
 ## If the game doesn't start or draws wrongly
 
@@ -84,7 +103,8 @@ For less stutter, lower the game's graphics settings. `DXVK_ASYNC=1` in `extra-e
 less, but leaves objects out until their shaders are built.
 
 Wine's own Direct3D through OpenGL (`renderer wined3d`) doesn't work: the game stops with a
-graphics error, because macOS has only OpenGL 4.1. Its Vulkan variant is still untested:
+graphics error, because macOS has only OpenGL 4.1. Its Vulkan variant is still untested. These
+settings need Terminal (`cd ~` first, where the install line saved the patcher):
 
 ```bash
 bash m3dr-patcher-macos renderer wined3d-vulkan
@@ -93,19 +113,42 @@ bash m3dr-patcher-macos renderer dxvk
 
 The second one switches back to DXVK. The log of the last start is
 `~/Library/Application Support/m3dr-unix-patcher/logs/wine.log` (and `wine.log.1` for the start
-before). Extra settings for the game go into `extra-env` in that folder, one `NAME=value` per line,
-for example `DXVK_HUD=fps` or `WINEDEBUG=+loaddll`.
+before); the Setup app's own output is `setup.log` there. Extra settings for the game go into
+`extra-env` in that folder, one `NAME=value` per line, for example `DXVK_HUD=fps` or
+`WINEDEBUG=+loaddll`.
 
-To remove everything: `bash m3dr-patcher-macos uninstall` (asks about each part).
+## In Terminal
+
+Every step also works in Terminal: `bash m3dr-patcher-macos help` lists the commands (`install`,
+`run`, `check`, `update`, `renderer`, `uninstall`, `report`). `--no-gui` asks in Terminal
+instead of windows, and `--yes` takes every default without asking.
+
+A test kit (a ZIP with `m3dr-patcher-macos` and a `patch` folder) works the same way: unpack it,
+open Terminal, type `bash ` (with a space), drag `m3dr-patcher-macos` from the kit into the window
+and press Enter. The patcher then uses the `patch` folder next to it.
 
 ## With Claude Code on the Mac
 
-Start Claude Code in the folder that holds `m3dr-patcher-macos` and ask it to run
-`bash m3dr-patcher-macos check` and read the logs named above. The patcher asks questions, so run `install` yourself or with
-`--yes` (takes the defaults). Never give Claude your game password: log in to the game yourself.
+Start Claude Code in your home folder and ask it to run `bash m3dr-patcher-macos check --no-gui`
+and read the logs named above. Run the install yourself, or with `--yes` (takes the defaults).
+Never give Claude your game password: log in to the game yourself.
 
 ## Notes for development
 
+- Windows: the patcher asks through `osascript` (`display dialog`, `choose file`,
+  `choose from list`). Texts go to AppleScript as `argv`, never inside the script, so they need
+  no quoting. Windows that stay open while it works (busy, waiting for the download) are
+  `osascript` processes in the background that the patcher kills. If `osascript` fails (an ssh
+  session), it asks in Terminal instead. Windows are on by default on a Mac, off with `--no-gui`,
+  `--yes` or over ssh.
+- Rosetta 2 installs through `do shell script … with administrator privileges`, so macOS's own
+  password window asks, not `sudo` in Terminal.
+- The Setup app (`~/Applications/Match3D Reborn Setup.app`) is a shell script: it downloads the
+  newest `m3dr-patcher-macos` from the latest release, keeps it only if its `PATCHER_VERSION` is
+  at least the saved copy's (`~/Library/Application Support/m3dr-unix-patcher/m3dr-patcher-macos`,
+  so a test build isn't replaced by an older release), and runs it with `--gui`, its output going
+  to `logs/setup.log`. Apps the patcher writes on the Mac aren't quarantined, so Gatekeeper
+  doesn't stop them.
 - Wine: `wine-devel-11.23-macos-x64.tar.xz` from Gcenx/macOS_Wine_builds. Only
   `Wine Devel.app/Contents/Resources/wine` is kept (its libraries are found relative to it). It
   bundles MoltenVK, the Vulkan loader, GStreamer (with libav, isomp4, applemedia) and Wine Mono, so
@@ -120,8 +163,13 @@ Start Claude Code in the folder that holds `m3dr-patcher-macos` and ask it to ru
 - python3: the patcher's private copy (`$M3DR_HOME/python`, python-build-standalone, pinned as
   `MAC_PY_*`) comes first, then Homebrew's, python.org's (`/usr/local/bin/python3`) and Apple's
   (Command Line Tools). Its path goes into the prefix's registry for the TV helper. Apple's
-  installer window didn't open on the test Mac, hence the private copy. python.org's has no CA certificates until its "Install Certificates" step runs, so
-  the TV helper loads macOS's `/etc/ssl/cert.pem` itself for its https playlist checks.
+  installer window didn't open on the test Mac, hence the private copy. python.org's has no CA
+  certificates until its "Install Certificates" step runs, so the TV helper loads macOS's
+  `/etc/ssl/cert.pem` itself for its https playlist checks.
+- ffmpeg: the private copy (`$M3DR_HOME/ffmpeg/ffmpeg`, pinned as `MAC_FF_*`) is Martin Riedl's
+  static build from ffmpeg.martin-riedl.de (signed; arm64 or x86_64; needs macOS 12). The site
+  stops making Intel release builds in January 2027; the pinned 9.1 build is unaffected.
+  The configured one comes first, then the private one, Homebrew's and `PATH`.
 - GStreamer's `applemedia` plugin links the framework's own, older `libMoltenVK.dylib`, so once a
   video played, two MoltenVK builds were loaded (macOS logs "Class MVKBlockObserver is
   implemented in both"). The patcher moves `applemedia` and `vulkan` to
@@ -133,4 +181,6 @@ Start Claude Code in the folder that holds `m3dr-patcher-macos` and ask it to ru
 - Linux test mode: `M3DR_TEST_LINUX=1 HOME=SCRATCH bash macos/m3dr-patcher-macos install --yes
   --patch-dir build/m3dr-linux-patch --game-dir GAME --wine-dir LINUX_WINE_11.23` runs everything
   except the macOS-only parts. `--wine-tarball` with the Mac tarball tests the unpacking (it stops
-  when Wine has to run).
+  when Wine has to run). `M3DR_GUI=1` turns the windows on; with a stand-in `osascript` first in
+  `PATH` that logs each window and answers it, the whole windowed flow runs on Linux. See
+  CLAUDE.md.

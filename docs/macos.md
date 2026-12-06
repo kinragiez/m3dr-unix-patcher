@@ -42,25 +42,35 @@ Mac)*.
 ### Get it and run it
 
 You need macOS 10.15 or newer (11 or newer is better for MoltenVK), an Intel Mac or an Apple
-Silicon Mac with Rosetta 2, and an internet connection. Open Terminal, paste this line and press
-Enter:
+Silicon Mac with Rosetta 2, about 21 GB of free space and an internet connection. Open Terminal,
+paste this line and press Enter:
 
 ```bash
 curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
 ```
 
-When the game's website opens, click **Download for Windows**; the patcher notices the download
-by itself. It downloads the newest patch from this repository's releases (patch 1.1.0 or newer:
-patch 1.0 has no files for Wine 11). At the end it offers to start the game; later, start it from
-the app **Match3D Reborn** in `~/Applications` (Launchpad and Spotlight find it) or with
-`bash m3dr-patcher-macos run`. [macos/README.md](../macos/README.md) is the guide: what to look at,
-and what to send back.
+From there it asks everything in Mac windows. The first one lists what it will add to the Mac and
+what's there already, with the disk space needed; nothing changes before you click **Set up**.
+When the game's website opens, click **Download for Windows**: a window waits and closes by
+itself once the download is complete. The patcher downloads the newest patch from this
+repository's releases (patch 1.1.0 or newer: patch 1.0 has no files for Wine 11). The last window
+offers to start the game. Later, start it from the app **Match3D Reborn**, and check, update,
+report or remove the setup with the app **Match3D Reborn Setup** (both in `~/Applications`, found
+by Launchpad and Spotlight). [macos/README.md](../macos/README.md) is the guide: what your Mac
+needs, what to look at, and what to send back.
+
+Terminal is needed once because of Gatekeeper: an app downloaded from the web must be notarized
+by Apple (a paid developer account), or the user has to allow it in System Settings > Privacy &
+Security first. `curl` doesn't mark its downloads as quarantined, and the apps the patcher writes
+on the Mac aren't either *(expected)*.
 
 ### What it does
 
-1. Checks the macOS version and, on Apple Silicon, Rosetta 2. It offers to install Rosetta 2
-   (`softwareupdate --install-rosetta`, which asks for your password and agrees to Apple's
-   license for it).
+1. Checks the macOS version and, on Apple Silicon, Rosetta 2, and shows what it will add (Rosetta
+   2, Python, Wine, DXVK, ffmpeg, the patch, the prefix, the apps, the game), what the Mac has
+   already, and the free disk space. It goes on only after **Set up**. Then it offers to install
+   Rosetta 2 (`softwareupdate --install-rosetta --agree-to-license` through macOS's password
+   window; installing it agrees to Apple's license for it).
 2. Checks for python3. macOS has none until Apple's Command Line Tools are installed (before
    that, `/usr/bin/python3` only opens their installer), and that installer's window didn't open
    on the test Mac *(tested on a Mac)*. So the patcher downloads a private Python 3.13
@@ -68,8 +78,9 @@ and what to send back.
    installer, no password. It also takes Homebrew's, python.org's or Apple's python3, and offers
    Apple's installer if the download fails.
 3. Finds the game: the ZIP in Downloads, or the folder Safari unpacked it into. If there's none,
-   it opens the website and checks Downloads every 2 seconds until the download is complete. It
-   unpacks the ZIP to `~/Games/Match3D-Reborn`.
+   it opens the website and checks Downloads every 2 seconds until the download is complete,
+   showing a window that closes by itself; the user can also pick a ZIP or `Match3D Reborn.exe`.
+   It unpacks the ZIP to `~/Games/Match3D-Reborn` and offers to delete the ZIP.
 4. Downloads Gcenx's `wine-devel-11.23-macos-x64.tar.xz` (220 MB, checksum-pinned) and keeps only
    `Wine Devel.app/Contents/Resources/wine`. That folder is self-contained (its libraries are
    found relative to it), and a plain folder doesn't register itself as an app for `.exe` files.
@@ -77,13 +88,20 @@ and what to send back.
    plugins are moved aside: `applemedia` loads GStreamer's own, older MoltenVK, so the game ran
    with two MoltenVK builds *(seen on a Mac)*. libav decodes video instead, as on Linux.
 5. Downloads DXVK-macOS 1.10.3 (checksum-pinned).
-6. Offers to install ffmpeg with Homebrew. TVs need it to play links; nothing else does.
+6. If the Mac has no ffmpeg (TVs need it to play links; nothing else does), downloads a private
+   ffmpeg 9.1: Martin Riedl's static build (ffmpeg.martin-riedl.de), signed,
+   checksum-pinned, arm64 or x86_64. It needs macOS 12; on older macOS the patcher offers
+   Homebrew's.
 7. Creates the Wine prefix `~/Games/match3d-reborn-prefix`, copies `rebornmf.dll` and DXVK's
    `d3d11.dll` and `d3d10core.dll` into it, imports the same registry settings as on Linux
    (`m3dr_tool.py reg-file`, 64-bit view) and maps a drive letter to the game's folder.
-8. Writes a launcher script and the app, and runs the same checks as `m3dr-patcher check`.
+8. Writes a launcher script, the app **Match3D Reborn** and the app **Match3D Reborn Setup**, and
+   runs the same checks as `m3dr-patcher check`. The Setup app downloads the newest patcher and
+   runs it in windows: check (it also asks GitHub whether there's a newer patch), start, report,
+   remove.
 
-Commands: `install`, `run`, `check`, `update`, `renderer`, `uninstall`, `report` (see
+Questions and progress come as Mac dialogs through `osascript`; `--no-gui` asks in Terminal
+instead. Commands: `install`, `run`, `check`, `update`, `renderer`, `uninstall`, `report` (see
 `bash m3dr-patcher-macos help`). It never changes the game folder, and it doesn't change a file
 in the prefix while the game runs: it checks the lock the prefix's wineserver holds in
 `/tmp/.wine-<uid>/server-<device>-<inode>/`, because macOS has no `/proc` to look for the game's
@@ -98,10 +116,12 @@ processes.
 | Patch files, TV helper, settings (`config`), launcher | `~/Library/Application Support/m3dr-unix-patcher/` |
 | Logs (Wine's output, DXVK) | `~/Library/Application Support/m3dr-unix-patcher/logs/` |
 | Private Python (only if the Mac had no python3) | `~/Library/Application Support/m3dr-unix-patcher/python/` |
+| Private ffmpeg (only if the Mac had none) | `~/Library/Application Support/m3dr-unix-patcher/ffmpeg/` |
+| The patcher's copy, which the Setup app updates and runs | `~/Library/Application Support/m3dr-unix-patcher/m3dr-patcher-macos` (its output: `logs/setup.log`) |
 | DXVK settings (rewritten on install and update) | `~/Library/Application Support/m3dr-unix-patcher/dxvk-macos.conf` |
 | Your own settings for the game | `~/Library/Application Support/m3dr-unix-patcher/extra-env`, one `NAME=value` per line; they override the launcher's |
 | Wine prefix | `~/Games/match3d-reborn-prefix/` by default |
-| App | `~/Applications/Match3D Reborn.app` |
+| Apps | `~/Applications/Match3D Reborn.app` and `~/Applications/Match3D Reborn Setup.app` |
 | Patch DLL log | `<prefix>/drive_c/users/<you>/AppData/Local/Temp/rebornmf.log` |
 | TV download helper log and cache | `~/.cache/match3d-reborn-tv/` |
 
@@ -279,7 +299,7 @@ Parallels 27 have dropped Intel *(verified)*.
 | `rebornmf.dll` WinRT→MF switch for AVPro, WASD fixes | the same DLL (in-memory patches, Windows code) | not needed |
 | `rebornmf.dll` picture bridge | doesn't install with DXVK-macOS (no keyed mutex) | not needed |
 | MediaFoundation playback through GStreamer | GStreamer comes with Gcenx's Wine | not needed |
-| ffmpeg/python TV download helper | the same script, with Homebrew's ffmpeg and the patcher's private Python (or another python3) | not needed |
+| ffmpeg/python TV download helper | the same script, with the patcher's private ffmpeg and Python (or the Mac's own) | not needed |
 
 ## Doing it by hand
 
@@ -345,6 +365,7 @@ What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx a
 - WineHQ macOS package pool (ends at 5.7): https://dl.winehq.org/wine-builds/macosx/pool/
 - KosmicKrisp: https://docs.mesa3d.org/drivers/kosmickrisp.html
 - python-build-standalone 20261201 (the Mac patcher's private Python): https://github.com/astral-sh/python-build-standalone/releases/tag/20261201
+- Martin Riedl's static ffmpeg builds for macOS (the private ffmpeg): https://ffmpeg.martin-riedl.de/
 - Apple Rosetta notice: https://developer.apple.com/news/?id=w5ngl9k2
 - Parallels limitations on Apple Silicon (DirectX 11.1): https://kb.parallels.com/en/129497
 - Parallels Desktop 27 drops Intel: https://kb.parallels.com/en/131175
