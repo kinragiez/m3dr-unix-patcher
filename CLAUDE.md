@@ -133,7 +133,7 @@ use a `PATH` without `ffmpeg` in it.
 | The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
 | The Mac's private Python (`MAC_PY_*` in `macos/m3dr-patcher-macos`) | both archives' SHA-256 from the python-build-standalone release's `SHA256SUMS`, the version in `docs/macos.md` (sources) |
 | The Mac's private ffmpeg (`MAC_FF_*`) | both ZIPs' SHA-256 (the `.sha256` next to each on ffmpeg.martin-riedl.de), the version in `macos/README.md` and in the window texts (`show_plan`) |
-| Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes |
+| Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes. A release for a Mac-only change still needs `m3dr-patcher`'s version raised, since CI checks the tag against it. The Setup app replaces its saved patcher only with one of the same or a higher Mac version. Docs that describe an unreleased change say "isn't released yet" / "Not released yet": remove those notes in the release commit |
 
 ## When a game update breaks a fix
 

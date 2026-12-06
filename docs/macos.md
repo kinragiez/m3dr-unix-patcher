@@ -49,7 +49,8 @@ paste this line and press Enter:
 curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
 ```
 
-From there it asks everything in Mac windows. The first one lists what it will add to the Mac and
+From there it asks everything in Mac windows (Mac patcher 1.2.0, which isn't released yet; the
+1.1.0 that the line gets until then asks in Terminal). The first one lists what it will add to the Mac and
 what's there already, with the disk space needed; nothing changes before you click **Set up**.
 When the game's website opens, click **Download for Windows**: a window waits and closes by
 itself once the download is complete. The patcher downloads the newest patch from this
@@ -81,7 +82,7 @@ on the Mac aren't either *(expected)*.
    it opens the website and checks Downloads every 2 seconds until the download is complete,
    showing a window that closes by itself; the user can also pick a ZIP or `Match3D Reborn.exe`.
    It unpacks the ZIP to `~/Games/Match3D-Reborn` and offers to delete the ZIP.
-4. Downloads Gcenx's `wine-devel-11.23-macos-x64.tar.xz` (220 MB, checksum-pinned) and keeps only
+4. Downloads Gcenx's `wine-devel-11.23-macos-x64.tar.xz` (226 MB, checksum-pinned) and keeps only
    `Wine Devel.app/Contents/Resources/wine`. That folder is self-contained (its libraries are
    found relative to it), and a plain folder doesn't register itself as an app for `.exe` files.
    The patch's `ntdll.dll` replaces the one in it, and GStreamer's `applemedia` and `vulkan`
@@ -324,12 +325,14 @@ What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx a
 
 ## Open questions
 
-- Does the game start on a Mac with the patched `ntdll.dll`? Does the anti-tamper's image remap
-  work under Rosetta 2? (The Mac patcher's test answers both.)
-- Does DXVK-macOS on MoltenVK draw the game correctly, and fast enough on Intel GPUs?
-- TV picture on DXVK-macOS: can the picture bridge supply `IDXGIKeyedMutex` itself?
-- Does Match3D Reborn's anti-tamper match 3DXChat's in every respect? Bug 57162 fits the Linux
-  diagnosis, but nobody has tested Reborn on a Mac.
+- Why are rooms darker than on Linux, and why does the game stutter, on the test Mac (A18 Pro)?
+  The Mac's GPU, MoltenVK, or DXVK-macOS 1.10? Tests on other Macs would tell. (The game itself
+  starts and runs with the patched `ntdll.dll` under Rosetta 2 *(tested on a Mac)*.)
+- How does it run on Intel Macs? Untested.
+- TV picture on DXVK-macOS: does it show (expected not), and can the picture bridge supply
+  `IDXGIKeyedMutex` itself?
+- Do the patcher's windows and the Setup app work on macOS as intended? They were tested on Linux
+  with a stand-in for `osascript` only.
 - Parallels/VMware: do keyed-mutex shared textures (AVPro TV) work on their virtual GPU drivers?
   Does the anti-tamper run under x64 emulation on Windows ARM?
 - 3DXChat has no official Mac support: its FAQ says macOS isn't supported.

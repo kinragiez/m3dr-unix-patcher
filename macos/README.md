@@ -46,9 +46,13 @@ programs. Your game folder is never changed.
    curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
    ```
 
-   This is the only time you use Terminal. A downloaded app would need Apple's notarization
-   (a paid developer account), or a detour through System Settings to open it; a pasted line
+   This is the only time you use Terminal. A downloaded app would need Apple's notarization (a
+   paid developer account), or a detour through System Settings to open it; a pasted line
    doesn't.
+
+   > **Not released yet:** the windows and the Setup app come with Mac patcher 1.2.0. Until that
+   > release, this line gets 1.1.0, which asks its questions in Terminal (Enter takes the
+   > suggested answer) and installs ffmpeg only through Homebrew.
 
 2. A window lists what the setup adds (see above). Click **Set up**.
 3. Click **Open the website**, then **Download for Windows** on the game's website. Don't unpack
@@ -123,9 +127,11 @@ Every step also works in Terminal: `bash m3dr-patcher-macos help` lists the comm
 `run`, `check`, `update`, `renderer`, `uninstall`, `report`). `--no-gui` asks in Terminal
 instead of windows, and `--yes` takes every default without asking.
 
-A test kit (a ZIP with `m3dr-patcher-macos` and a `patch` folder) works the same way: unpack it,
-open Terminal, type `bash ` (with a space), drag `m3dr-patcher-macos` from the kit into the window
-and press Enter. The patcher then uses the `patch` folder next to it.
+A test kit (a ZIP with a newer `m3dr-patcher-macos`, sometimes with a `patch` folder) works the
+same way: unpack it, open Terminal, type `bash ` (with a space), drag `m3dr-patcher-macos` from
+the kit into the window and press Enter. Add ` install` before Enter to see the first window
+(what gets added) on a Mac that's set up already. If there's a `patch` folder next to the script,
+the patcher uses it instead of downloading the newest patch.
 
 ## With Claude Code on the Mac
 

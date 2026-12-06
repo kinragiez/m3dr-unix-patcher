@@ -217,6 +217,10 @@ Open Terminal (Applications > Utilities), paste this line and press Enter:
 curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
 ```
 
+> **Not released yet:** the windows and the Setup app come with Mac patcher 1.2.0. Until that
+> release, this line gets 1.1.0, which asks its questions in Terminal (Enter takes the suggested
+> answer) and installs ffmpeg only through Homebrew.
+
 That's the only thing you type. Everything after it happens in Mac windows:
 
 1. A window lists what the setup adds to your Mac (Rosetta 2, a private Python and ffmpeg if
@@ -272,8 +276,9 @@ Claude Code asks before it runs commands or changes files. Example requests:
 - *"The game updated and check says the WASD host check isn't where expected. Find the new
   location in Match3D.Native.dll and update wasd.c and tools/m3dr_tool.py."*
 - *"Build the patch with tools/build.sh and test it with `--patch-dir build/m3dr-linux-patch`."*
-- *"On my Mac: run `bash macos/m3dr-patcher-macos check`, read the logs it names and tell me why
-  the game doesn't start."*
+- *"On my Mac: run `bash macos/m3dr-patcher-macos check --no-gui`, read the logs it names and
+  tell me why the game doesn't start."* (`--no-gui` keeps the patcher's questions in the
+  terminal, where Claude Code sees them.)
 
 Logs and reports can contain your Reborn user name and local folder names. Claude Code reads them
 on your computer, but check what you paste into issues or share elsewhere.
@@ -316,7 +321,7 @@ Releases are built by GitHub Actions when a `v*` tag is pushed (see
 | `src/ntdll/` | the change to Wine 11.23's `ntdll` that skips `GameAssembly.dll`'s TLS callbacks (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `src/ncrypt/` | `ncrypt.dll`: Wine 11.23's ncrypt as a native DLL, only for entries still on Wine 8.3 (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `tv/reborn_tv_helper.py` | the TV download helper (ffmpeg remux to MP4) |
-| `macos/` | `m3dr-patcher-macos`, the Mac patcher (test version), and its testing guide |
+| `macos/` | `m3dr-patcher-macos`, the Mac patcher (test version), and its guide |
 | `docs/` | how it works, and the Mac setup and other Mac options |
 
 ## License
