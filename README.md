@@ -218,7 +218,8 @@ delete it yourself if you want.
 on Linux and it stuttered. `macos/m3dr-patcher-macos` sets up the game on Intel
 and Apple Silicon Macs (macOS 10.15 or newer; Apple Silicon runs it through Rosetta 2). It uses
 the same patch as Linux, Gcenx's WineHQ build of Wine 11.23 for macOS with the patched
-`ntdll.dll`, and DXVK-macOS 1.10.3 for Direct3D 11. There's no Lutris on the Mac: the patcher makes
+`ntdll.dll` and `mmdevapi.dll` (the second moves the game's sound to headphones connected while it
+runs), and DXVK-macOS 1.10.3 for Direct3D 11. There's no Lutris on the Mac: the patcher makes
 its own Wine prefix and two apps in `~/Applications`: **Match3D Reborn** starts the game, and
 **Match3D Reborn Setup** checks, updates, reports on or removes the setup, all without Terminal.
 
@@ -298,7 +299,7 @@ on your computer, but check what you paste into issues or share elsewhere.
 
 You need the MinGW-w64 cross compiler, version 12 or newer (`gcc-mingw-w64-x86-64` on
 Debian/Ubuntu, `mingw64-gcc` on Fedora, `mingw-w64-gcc` on Arch), Python 3, and for `ntdll.dll`
-also `gcc`, `make`, `bison`, `flex`, `patch` and `curl`. Ubuntu 24.04's MinGW-w64 11 is too old:
+and `mmdevapi.dll` also `gcc`, `make`, `bison`, `flex`, `patch` and `curl`. Ubuntu 24.04's MinGW-w64 11 is too old:
 it lacks `mfmediaengine.h`.
 
 ```bash
@@ -306,8 +307,8 @@ sh tools/build.sh
 ```
 
 This downloads the Wine 11.23 source (about 47 MB, checksum-pinned in `manifest.json`) into
-`cache/`, applies `src/ntdll/skip-tls-callbacks.diff` and builds only the 64-bit `ntdll.dll` from
-it. `WINE_SOURCE=FILE` uses a source tarball you already have. It also builds `rebornmf.dll` and
+`cache/`, applies `src/ntdll/skip-tls-callbacks.diff` and `src/mmdevapi/follow-default-device.diff`
+and builds only the 64-bit `ntdll.dll` and `mmdevapi.dll` from it. `WINE_SOURCE=FILE` uses a source tarball you already have. It also builds `rebornmf.dll` and
 `ncrypt.dll` (with no build timestamps, so the same sources and compiler give the same bytes) and
 writes `dist/`: `m3dr-linux-patch.tar.gz`, its `.sha256`, `m3dr-patcher` and
 `m3dr-patcher-macos`, the files of a release. To
@@ -330,6 +331,7 @@ Releases are built by GitHub Actions when a `v*` tag is pushed (see
 | `manifest.json` | Wine, Wine source and DXVK downloads with checksums, and the game builds the patch was tested with |
 | `src/rebornmf/` | `rebornmf.dll`: TV backend switch, http/HLS, picture bridge, seeking, WASD fixes. `tests/` has small Windows test programs |
 | `src/ntdll/` | the change to Wine 11.23's `ntdll` that skips `GameAssembly.dll`'s TLS callbacks (LGPL-2.1-or-later, see `COPYING.LIB`) |
+| `src/mmdevapi/` | the change to Wine 11.23's `mmdevapi` that follows the default sound output when it changes, for the Mac (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `src/ncrypt/` | `ncrypt.dll`: Wine 11.23's ncrypt as a native DLL, only for entries still on Wine 8.3 (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `tv/reborn_tv_helper.py` | the TV download helper (ffmpeg remux to MP4) |
 | `macos/` | `m3dr-patcher-macos`, the Mac patcher (test version), and its guide |
@@ -338,8 +340,10 @@ Releases are built by GitHub Actions when a `v*` tag is pushed (see
 ## License
 
 `src/ncrypt/main.c` and `src/ncrypt/ncrypt.spec` come from Wine and are under the GNU LGPL 2.1 or
-later ([src/ncrypt/COPYING.LIB](src/ncrypt/COPYING.LIB)). So is the patched `ntdll.dll`: it's
-built from the Wine 11.23 source with the change in
+later ([src/ncrypt/COPYING.LIB](src/ncrypt/COPYING.LIB)). So are the patched `ntdll.dll` and
+`mmdevapi.dll`: they're built from the Wine 11.23 source with the changes in
 [src/ntdll/skip-tls-callbacks.diff](src/ntdll/skip-tls-callbacks.diff)
-([src/ntdll/COPYING.LIB](src/ntdll/COPYING.LIB)). The rest of the repository doesn't have a
+([src/ntdll/COPYING.LIB](src/ntdll/COPYING.LIB)) and
+[src/mmdevapi/follow-default-device.diff](src/mmdevapi/follow-default-device.diff)
+([src/mmdevapi/COPYING.LIB](src/mmdevapi/COPYING.LIB)). The rest of the repository doesn't have a
 license yet.

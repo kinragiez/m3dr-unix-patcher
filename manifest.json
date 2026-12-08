@@ -13,6 +13,12 @@
     "source_sha256": "b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f",
     "diff": "src/ntdll/skip-tls-callbacks.diff"
   },
+  "mmdevapi": {
+    "wine_version": "wine-11.23",
+    "path": "lib/wine/x86_64-windows/mmdevapi.dll",
+    "diff": "src/mmdevapi/follow-default-device.diff",
+    "platforms": ["macos"]
+  },
   "dxvk": {
     "version": "v2.6.2",
     "url": "https://github.com/doitsujin/dxvk/releases/download/v2.6.2/dxvk-2.6.2.tar.gz",

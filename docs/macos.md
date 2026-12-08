@@ -25,7 +25,7 @@ Mac)*.
 
 | Route | Intel Mac | Apple Silicon | Expected result |
 |---|---|---|---|
-| **Mac patcher** (Wine 11.23, patched `ntdll.dll`, DXVK-macOS) | yes | yes (Rosetta 2) | Runs *(tested on Apple Silicon)*. Lighting darker than on Linux, stutters, TV picture probably missing (see [Known limits](#known-limits)) |
+| **Mac patcher** (Wine 11.23, patched `ntdll.dll` and `mmdevapi.dll`, DXVK-macOS) | yes | yes (Rosetta 2) | Runs *(tested on Apple Silicon)*. Lighting darker than on Linux, stutters, TV picture probably missing (see [Known limits](#known-limits)) |
 | Boot Camp + Windows 10/11 | yes | no | Works. One 3DXChat user report; the safest option on Intel |
 | Parallels Desktop (Windows VM) | PD 26 only | PD 27, Windows 11 ARM | Expected to work. DX 11.1 virtual GPU. Untested |
 | VMware Fusion (Windows VM) | yes | yes, Windows 11 ARM | Expected to work. DX11. Untested |
@@ -85,7 +85,8 @@ on the Mac aren't either *(expected)*.
 4. Downloads Gcenx's `wine-devel-11.23-macos-x64.tar.xz` (226 MB, checksum-pinned) and keeps only
    `Wine Devel.app/Contents/Resources/wine`. That folder is self-contained (its libraries are
    found relative to it), and a plain folder doesn't register itself as an app for `.exe` files.
-   The patch's `ntdll.dll` replaces the one in it, and GStreamer's `applemedia` and `vulkan`
+   The patch's `ntdll.dll` and `mmdevapi.dll` replace the ones in it (see
+   [Sound output](#sound-output) for the second), and GStreamer's `applemedia` and `vulkan`
    plugins are moved aside: `applemedia` loads GStreamer's own, older MoltenVK, so the game ran
    with two MoltenVK builds *(seen on a Mac)*. libav decodes video instead, as on Linux.
 5. Downloads DXVK-macOS 1.10.3 (checksum-pinned).
@@ -112,7 +113,7 @@ processes.
 
 | What | Where |
 | --- | --- |
-| Wine 11.23 with the patched `ntdll.dll` | `~/Library/Application Support/m3dr-unix-patcher/wine-11.23-m3dr/` |
+| Wine 11.23 with the patched `ntdll.dll` and `mmdevapi.dll` | `~/Library/Application Support/m3dr-unix-patcher/wine-11.23-m3dr/` |
 | DXVK-macOS | `~/Library/Application Support/m3dr-unix-patcher/dxvk-macos-1.10.3-async/` |
 | Patch files, TV helper, settings (`config`), launcher | `~/Library/Application Support/m3dr-unix-patcher/` |
 | Logs (Wine's output, DXVK) | `~/Library/Application Support/m3dr-unix-patcher/logs/` |
@@ -168,6 +169,9 @@ the DLL)*.
 - **Lighting is darker than on Linux**, and the game **stutters** on the test Mac (A18 Pro).
   See [Lighting](#lighting).
 - **The first start is slow**: Rosetta translates Wine, and DXVK compiles shaders.
+- **Sound and headphones**: with Wine's own `mmdevapi.dll`, the game's sound stayed on the speakers
+  when headphones were plugged in or connected while it ran *(seen on a Mac)*. The patch's
+  `mmdevapi.dll` fixes that; see [Sound output](#sound-output).
 - **Seeking** needs no hook: Wine 11 seeks TV videos by itself *(verified on Linux)*.
 - **Rosetta 2**: Apple says macOS 27 is the last version with full Rosetta (see below).
 
@@ -197,6 +201,24 @@ Which of them matter hasn't been narrowed down. Turning off Metal argument buffe
 Linux *(open)*. Together with Rosetta and three translation layers (DXVK, MoltenVK, Metal), the
 settings cost speed: the game stutters, more while new shaders compile. Lower graphics settings
 help; `DXVK_ASYNC=1` in `extra-env` stutters less but leaves objects out at first.
+
+### Sound output
+
+Windows programs get their sound devices from Wine's `mmdevapi.dll`, which asks the platform's
+driver (`winecoreaudio` on a Mac). Wine lists the devices once, when a program first uses sound,
+and the macOS driver opens each stream on one CoreAudio device and reports no changes. So the game
+kept the output that was the Mac's default when it started: headphones plugged in or connected
+later stayed silent *(seen on a Mac)*. On Linux, Wine's PulseAudio driver plays to "the default
+device", which PulseAudio or PipeWire moves by itself.
+
+`src/mmdevapi/follow-default-device.diff` changes Wine 11.23's `mmdevapi`: while a program is
+registered for device notifications (the game's audio engine is: its `UnityPlayer.dll` implements
+`IMMNotificationClient`), Wine asks the driver for its devices once a second. When they change, it
+updates the device list and the default, and sends `OnDeviceStateChanged` and
+`OnDefaultDeviceChanged`, as Windows does. The game then reopens its sound on the new default. A
+device chosen in winecfg still wins. Tested on Linux with a faked device list: notifications
+arrive for each change, the default is already the new one inside the callback, and a stream opens
+on it *(tested on Linux)*. Not yet tested on a Mac.
 
 ## Other routes
 
@@ -292,6 +314,7 @@ Parallels 27 have dropped Intel *(verified)*.
 | Linux fix | Mac patcher | Windows VM / Boot Camp |
 |---|---|---|
 | Patched `ntdll.dll` (Wine 11.23 + `src/ntdll/`, `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`) | the same file in Gcenx's Wine 11.23 (same exports and system call numbers) | not needed |
+| (Linux doesn't use it) | patched `mmdevapi.dll` (Wine 11.23 + `src/mmdevapi/`): sound follows the Mac's output | not needed |
 | `ncrypt.dll` (only for Wine 8.3) | not needed: Wine 11.23 has what it added *(verified on Linux)* | not needed |
 | `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, `DOTNET_EnableWriteXorExecute=0` | set by the launcher | not needed |
 | Launcher reports Windows 8.1 | the same registry setting | not needed |
@@ -308,8 +331,9 @@ What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx a
 
 1. Apple Silicon: `softwareupdate --install-rosetta --agree-to-license`.
 2. Unpack `wine-devel-11.23-macos-x64.tar.xz` and use `Wine Devel.app/Contents/Resources/wine`.
-   Replace `lib/wine/x86_64-windows/ntdll.dll` in it with the patch's `dlls/ntdll.dll`. The Wine
-   versions must match exactly; use wine-devel, not wine-staging, which changes `ntdll`.
+   Replace `lib/wine/x86_64-windows/ntdll.dll` and `mmdevapi.dll` in it with the patch's
+   `dlls/ntdll.dll` and `dlls/mmdevapi.dll`. The Wine versions must match exactly; use wine-devel,
+   not wine-staging, which changes `ntdll`.
 3. Create the prefix with Wine Mono and Gecko off:
    `WINEPREFIX=~/m3dr WINEDLLOVERRIDES="mscoree,mshtml=" wine wineboot -u`. Link the folder that
    holds the game as a drive: `ln -s ~/Games "$WINEPREFIX/dosdevices/m:"`.
@@ -329,6 +353,8 @@ What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx a
   The Mac's GPU, MoltenVK, or DXVK-macOS 1.10? Tests on other Macs would tell. (The game itself
   starts and runs with the patched `ntdll.dll` under Rosetta 2 *(tested on a Mac)*.)
 - How does it run on Intel Macs? Untested.
+- Does the game's sound move to headphones connected while it runs, with the patched
+  `mmdevapi.dll`? Tested on Linux only.
 - TV picture on DXVK-macOS: does it show (expected not), and can the picture bridge supply
   `IDXGIKeyedMutex` itself?
 - Do the patcher's windows and the Setup app work on macOS as intended? They were tested on Linux

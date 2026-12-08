@@ -24,22 +24,27 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
   `lutris-paths`, `lutris-find`, `lutris-add`, `lutris-remove`, `lutris-check`, `lutris-set`
   (updates an existing entry's config), `runtime`, `reg-file`, `tv-handlers` (reads the prefix's
   registry), `log-summary`, `vercmp`. Run `python3 tools/m3dr_tool.py -h`.
-- `tools/build.sh`: builds `ntdll.dll` from the Wine source (downloaded into `cache/`, which is
-  git-ignored), `rebornmf.dll` and `ncrypt.dll` with MinGW, and packs
+- `tools/build.sh`: builds `ntdll.dll` and `mmdevapi.dll` from the Wine source (downloaded into
+  `cache/`, which is git-ignored), `rebornmf.dll` and `ncrypt.dll` with MinGW, and packs
   `dist/m3dr-linux-patch.tar.gz` (what the patcher downloads from the latest release). The packed
-  `manifest.json` gains the built `ntdll.dll`'s SHA-256, which the patcher checks. `dist/` also
+  `manifest.json` gains the built `ntdll.dll`'s and `mmdevapi.dll`'s SHA-256, which the patchers
+  check. `dist/` also
   gets both patcher scripts and their `.sha256` (for `self_update`): everything in it becomes a
   release asset, and the install commands in the README download
   `releases/latest/download/m3dr-patcher` and `m3dr-patcher-macos`. The patch keeps a copy of
   `m3dr-patcher` too: patchers before 1.2.0 update themselves only from there.
 - `.github/release-notes.md`: the text of a release that CI creates (the one-line installs).
-- `manifest.json`: the Wine runner, the Wine source for `ntdll.dll` and DXVK, with SHA-256, and
-  `tested_runtime`, the game builds the patch was tested with.
+- `manifest.json`: the Wine runner, the Wine source for `ntdll.dll` and `mmdevapi.dll`, DXVK, with
+  SHA-256, and `tested_runtime`, the game builds the patch was tested with.
 - `src/rebornmf/`: `rebornmf.c` (scheme handlers, TV backend switch, http via the helper),
   `d3dbridge.c` (shared-texture bridge, media engine hooks and seeking), `wasd.c` (WASD fixes).
   `tests/` holds small Windows programs that exercise the DLL under Wine.
 - `src/ntdll/`: `skip-tls-callbacks.diff`, the change to Wine's `dlls/ntdll/loader.c` that skips
   the TLS callbacks of the DLLs in `WINE_SKIP_TLS_CALLBACKS`. LGPL.
+- `src/mmdevapi/`: `follow-default-device.diff`, the change to Wine's `dlls/mmdevapi/devenum.c`
+  that re-reads the audio driver's devices once a second and tells programs when the default
+  output changes. Only the Mac patcher installs it (Wine's macOS driver doesn't follow the
+  default; the Linux ones do). LGPL.
 - `src/ncrypt/`: Wine 11.23's `dlls/ncrypt/main.c`, unmodified, plus build shims. Only for entries
   on Wine 8.3. LGPL; don't change `main.c`.
 - `tv/reborn_tv_helper.py`: localhost helper that downloads a TV URL with ffmpeg and remuxes it
@@ -63,9 +68,9 @@ bash -n macos/m3dr-patcher-macos
 python3 -m py_compile tools/m3dr_tool.py tv/reborn_tv_helper.py
 ```
 
-The build needs MinGW-w64 12+, python3, and for `ntdll.dll` gcc, make, bison, flex, patch and
-curl. The first build downloads and configures Wine (about a minute); later builds reuse
-`cache/wine/` while the source and the diff stay the same. `ntdll.dll`'s bytes depend on the MinGW
+The build needs MinGW-w64 12+, python3, and for `ntdll.dll` and `mmdevapi.dll` gcc, make, bison,
+flex, patch and curl. The first build downloads and configures Wine (about a minute); later builds
+reuse `cache/wine/` while the source and the diffs stay the same. `ntdll.dll`'s bytes depend on the MinGW
 version, so a CI build differs from a local one; the patch's manifest always carries the checksum
 of the DLL it contains.
 
@@ -141,9 +146,10 @@ use a `PATH` without `ffmpeg` in it.
 | The videoApi byte pattern in `rebornmf.c` (`find_sites`) | `TV_SITE` in `tools/m3dr_tool.py` |
 | A log message in the DLL | the parser in `log_summary` in `tools/m3dr_tool.py` |
 | The CLSIDs in `rebornmf.c` | `HTTP_CLSID` / `FILE_CLSID` in `tools/m3dr_tool.py`; a replaced CLSID goes into `OLD_HTTP_CLSIDS` so installs and uninstalls remove it |
-| Wine version | `manifest.json`: `wine` (URL and SHA-256) and `ntdll` (`wine_version`, source URL and SHA-256); check that `src/ntdll/skip-tls-callbacks.diff` still applies; the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
+| Wine version | `manifest.json`: `wine` (URL and SHA-256), `ntdll` (`wine_version`, source URL and SHA-256) and `mmdevapi` (`wine_version`); check that `src/ntdll/skip-tls-callbacks.diff` and `src/mmdevapi/follow-default-device.diff` still apply; the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
 | DXVK version | `manifest.json` (URL and SHA-256), and the docs that name the version. DXVK-macOS (`MAC_DXVK_*` in `macos/m3dr-patcher-macos`) is a separate build with its own version |
 | The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
+| The mmdevapi change (`src/mmdevapi/`) | nothing else (as for ntdll). `check` in the Mac patcher recognises a patched `mmdevapi.dll` by its trace text `new default: `; keep that string. To test on Linux, give a test build a fake device list (default index, hidden device) and run a program that registers an `IMMNotificationClient`; Wine loads builtin DLLs from its own folder, so swap the DLL in a full copy of the runner (symlinked copies resolve back to the original) |
 | The Mac's private Python (`MAC_PY_*` in `macos/m3dr-patcher-macos`) | both archives' SHA-256 from the python-build-standalone release's `SHA256SUMS`, the version in `docs/macos.md` (sources) |
 | The Mac's private ffmpeg (`MAC_FF_*`) | both ZIPs' SHA-256 (the `.sha256` next to each on ffmpeg.martin-riedl.de), the version in `macos/README.md` and in the window texts (`show_plan`) |
 | Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes. A release for a Mac-only change still needs `m3dr-patcher`'s version raised, since CI checks the tag against it. Installed patchers update themselves only to a higher `PATCHER_VERSION`, so a release whose script changed must raise it. Docs that describe an unreleased change say "isn't released yet" / "Not released yet": remove those notes in the release commit |

@@ -23,6 +23,9 @@ added to the Mac, and nothing changes before you click **Set up**. Later, the ap
 Both patchers keep themselves up to date: every run first checks this release page for a newer
 patcher and, if there is one, replaces itself and starts again.
 
+On a Mac, the game's sound now moves to headphones plugged in or connected while it runs (and
+back to the speakers): the patch adds a fixed `mmdevapi.dll` for the Mac's Wine.
+
 See the [README](https://github.com/kinragiez/m3dr-unix-patcher#readme) for details.
 
 ## Files

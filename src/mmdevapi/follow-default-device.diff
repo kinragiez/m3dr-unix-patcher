@@ -1,0 +1,252 @@
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -70,6 +70,8 @@
+ 
+ static MMDevEnumImpl enumerator;
+ static struct list device_list = LIST_INIT(device_list);
++/* Checksum of the driver's endpoint list per data flow, as last loaded. */
++static UINT64 endpoints_hash[2];
+ 
+ typedef struct MMDevColImpl
+ {
+@@ -665,22 +667,48 @@
+     return S_OK;
+ }
+ 
++static HRESULT get_driver_endpoints(EDataFlow flow, struct get_endpoint_ids_params *params)
++{
++    params->flow = flow;
++    params->size = 1024;
++    params->endpoints = NULL;
++    do {
++        free(params->endpoints);
++        params->endpoints = malloc(params->size);
++        params->result = E_FAIL;
++        if (!drvs.module_unixlib)
++            break;
++        __wine_unix_call(drvs.module_unixlib, get_endpoint_ids, params);
++    } while (params->result == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
++    return params->result;
++}
++
++/* FNV-1a over the endpoints' device strings and the default's index. */
++static UINT64 hash_endpoints(const struct get_endpoint_ids_params *params)
++{
++    UINT64 h = 0xcbf29ce484222325ull;
++    const unsigned char *p;
++    UINT i;
++
++    h = (h ^ params->num) * 0x100000001b3ull;
++    h = (h ^ params->default_idx) * 0x100000001b3ull;
++    for (i = 0; i < params->num; i++)
++    {
++        for (p = (const unsigned char *)params->endpoints + params->endpoints[i].device; *p; p++)
++            h = (h ^ *p) * 0x100000001b3ull;
++        h = (h ^ 0xff) * 0x100000001b3ull;
++    }
++    return h;
++}
++
+ HRESULT load_driver_devices(EDataFlow flow)
+ {
+     struct get_endpoint_ids_params params;
+     UINT i;
+ 
+-    params.flow = flow;
+-    params.size = 1024;
+-    params.endpoints = NULL;
+-    do {
+-        free(params.endpoints);
+-        params.endpoints = malloc(params.size);
+-        __wine_unix_call(drvs.module_unixlib, get_endpoint_ids, &params);
+-    } while (params.result == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
+-
+-    if (FAILED(params.result))
++    if (FAILED(get_driver_endpoints(flow, &params)))
+         goto end;
++    endpoints_hash[flow] = hash_endpoints(&params);
+ 
+     for (i = 0; i < params.num; i++) {
+         GUID guid;
+@@ -1347,12 +1375,124 @@
+     return TRUE;
+ }
+ 
++static void notify_state_changed(MMDevice *dev)
++{
++    struct NotificationClientWrapper *wrapper;
++    WCHAR *id;
++
++    if (FAILED(IMMDevice_GetId(&dev->IMMDevice_iface, &id)))
++        return;
++    LIST_FOR_EACH_ENTRY(wrapper, &g_notif_clients, struct NotificationClientWrapper, entry)
++        IMMNotificationClient_OnDeviceStateChanged(wrapper->client, id, dev->state);
++    CoTaskMemFree(id);
++}
++
++/* The macOS driver (winecoreaudio) reports no device changes, and its
++ * streams stay on the device they were opened on: a program kept playing on
++ * the speakers after headphones were plugged in or connected. So the
++ * notification thread asks the driver for its endpoints every second and,
++ * when they changed, updates the device states and the default device and
++ * tells the clients, which then reopen their streams like on Windows.
++ * own_default/own_voice: the user chose the device in winecfg, which wins. */
++static void refresh_driver_devices(EDataFlow flow, BOOL own_default, BOOL own_voice)
++{
++    struct get_endpoint_ids_params params;
++    MMDevice *dev, *def = NULL, **old_def = (flow == eRender) ? &MMDevice_def_play : &MMDevice_def_rec;
++    MMDevice **changed = NULL;
++    GUID *present = NULL;
++    UINT64 hash;
++    WCHAR *id;
++    UINT i, n = 0, n_changed = 0;
++
++    if (FAILED(get_driver_endpoints(flow, &params)))
++        goto end;
++    hash = hash_endpoints(&params);
++    if (hash == endpoints_hash[flow])
++        goto end;
++    i = list_count(&device_list);
++    if (!(present = calloc(params.num + 1, sizeof(*present))) ||
++            !(changed = calloc(params.num + i + 1, sizeof(*changed))))
++        goto end;
++    endpoints_hash[flow] = hash;
++    TRACE("flow %u: %u endpoints, default %u\n", flow, params.num, params.default_idx);
++
++    for (i = 0; i < params.num; i++)
++    {
++        const WCHAR *name = (WCHAR *)((char *)params.endpoints + params.endpoints[i].name);
++        const char *dev_name = (char *)params.endpoints + params.endpoints[i].device;
++        GUID guid;
++        BOOL found = FALSE;
++
++        get_device_guid(flow, dev_name, &guid);
++        present[n++] = guid;
++        LIST_FOR_EACH_ENTRY(dev, &device_list, MMDevice, entry)
++        {
++            if (dev->flow == flow && IsEqualGUID(&dev->devguid, &guid))
++            {
++                found = TRUE;
++                break;
++            }
++        }
++        if (!found || dev->state != DEVICE_STATE_ACTIVE)
++        {
++            if (!(dev = MMDevice_Create(name, &guid, flow, DEVICE_STATE_ACTIVE, FALSE)))
++                continue;
++            set_format(dev);
++            TRACE("%s is active\n", debugstr_w(name));
++            changed[n_changed++] = dev;
++        }
++        if (i == params.default_idx)
++            def = dev;
++    }
++
++    LIST_FOR_EACH_ENTRY(dev, &device_list, MMDevice, entry)
++    {
++        if (dev->flow != flow || dev->state != DEVICE_STATE_ACTIVE)
++            continue;
++        for (i = 0; i < n; i++)
++            if (IsEqualGUID(&present[i], &dev->devguid))
++                break;
++        if (i < n)
++            continue;
++        TRACE("%s is gone\n", debugstr_w(dev->drv_id));
++        dev->state = DEVICE_STATE_NOTPRESENT;
++        changed[n_changed++] = dev;
++    }
++
++    /* Set before telling anyone: clients ask for it from their callbacks. */
++    if (def == *old_def)
++        def = NULL;
++    else if (def)
++    {
++        TRACE("new default: %s\n", debugstr_w(def->drv_id));
++        *old_def = def;
++    }
++
++    for (i = 0; i < n_changed; i++)
++        notify_state_changed(changed[i]);
++
++    if (def && SUCCEEDED(IMMDevice_GetId(&def->IMMDevice_iface, &id)))
++    {
++        if (!own_default)
++            notify_clients(flow, eConsole, id);
++        if (!own_default && !own_voice)
++            notify_clients(flow, eCommunications, id);
++        CoTaskMemFree(id);
++    }
++
++end:
++    free(changed);
++    free(present);
++    free(params.endpoints);
++}
++
+ static DWORD WINAPI notif_thread_proc(void *user)
+ {
+     HKEY key;
++    HANDLE event;
+     WCHAR reg_key[256];
+     WCHAR out_name[64], vout_name[64], in_name[64], vin_name[64];
+-    DWORD size;
++    DWORD size, wait;
+ 
+     SetThreadDescription(GetCurrentThread(), L"wine_mmdevapi_notification");
+ 
+@@ -1382,10 +1522,25 @@
+     if(RegQueryValueExW(key, L"DefaultVoiceInput", 0, NULL, (BYTE*)vin_name, &size) != ERROR_SUCCESS)
+         vin_name[0] = 0;
+ 
++    /* Waits for registry changes (winecfg) for a second at most, then
++     * looks for device changes too. */
++    event = CreateEventW(NULL, FALSE, FALSE, NULL);
++    if(!event || RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET,
++                event, TRUE) != ERROR_SUCCESS){
++        ERR("RegNotifyChangeKeyValue failed: %lu\n", GetLastError());
++        if(event)
++            CloseHandle(event);
++        RegCloseKey(key);
++        g_notif_thread = NULL;
++        return 1;
++    }
++
+     while(1){
+-        if(RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET,
+-                    NULL, FALSE) != ERROR_SUCCESS){
++        wait = WaitForSingleObject(event, 1000);
++        if(wait == WAIT_OBJECT_0 && RegNotifyChangeKeyValue(key, FALSE,
++                    REG_NOTIFY_CHANGE_LAST_SET, event, TRUE) != ERROR_SUCCESS){
+             ERR("RegNotifyChangeKeyValue failed: %lu\n", GetLastError());
++            CloseHandle(event);
+             RegCloseKey(key);
+             g_notif_thread = NULL;
+             return 1;
+@@ -1393,14 +1548,19 @@
+ 
+         EnterCriticalSection(&g_notif_lock);
+ 
+-        notify_if_changed(eRender, eConsole, key, L"DefaultOutput",
+-                out_name, &MMDevice_def_play->IMMDevice_iface);
+-        notify_if_changed(eRender, eCommunications, key, L"DefaultVoiceOutput",
+-                vout_name, &MMDevice_def_play->IMMDevice_iface);
+-        notify_if_changed(eCapture, eConsole, key, L"DefaultInput",
+-                in_name, &MMDevice_def_rec->IMMDevice_iface);
+-        notify_if_changed(eCapture, eCommunications, key, L"DefaultVoiceInput",
+-                vin_name, &MMDevice_def_rec->IMMDevice_iface);
++        if(wait == WAIT_OBJECT_0){
++            notify_if_changed(eRender, eConsole, key, L"DefaultOutput",
++                    out_name, &MMDevice_def_play->IMMDevice_iface);
++            notify_if_changed(eRender, eCommunications, key, L"DefaultVoiceOutput",
++                    vout_name, &MMDevice_def_play->IMMDevice_iface);
++            notify_if_changed(eCapture, eConsole, key, L"DefaultInput",
++                    in_name, &MMDevice_def_rec->IMMDevice_iface);
++            notify_if_changed(eCapture, eCommunications, key, L"DefaultVoiceInput",
++                    vin_name, &MMDevice_def_rec->IMMDevice_iface);
++        }
++
++        refresh_driver_devices(eRender, out_name[0] != 0, vout_name[0] != 0);
++        refresh_driver_devices(eCapture, in_name[0] != 0, vin_name[0] != 0);
+ 
+         LeaveCriticalSection(&g_notif_lock);
+     }

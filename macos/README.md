@@ -26,7 +26,7 @@ The setup adds only what's missing, and shows the list first. Nothing changes be
 | --- | --- | --- |
 | Rosetta 2 (Apple Silicon only), from Apple | Wine is an Intel program. The only part that needs your Mac password; installing it means agreeing to Apple's license for it | |
 | Python 3.13, a private copy (only if the Mac has none) | runs the setup's helpers and the TV download helper | 25 MB |
-| Wine 11.23 for macOS, with the patch's `ntdll.dll` | runs Windows games | 226 MB download, 1 GB |
+| Wine 11.23 for macOS, with the patch's `ntdll.dll` and `mmdevapi.dll` | runs Windows games | 226 MB download, 1 GB |
 | DXVK-macOS 1.10.3 | draws the game's Direct3D 11 graphics with Metal | 3 MB |
 | ffmpeg 9.1, a private copy (only if the Mac has none) | plays links on the in-game TVs. Needs macOS 12; on older macOS, install it with Homebrew | 30 MB |
 | The Match3D Reborn patch | the fixes that make the game work under Wine | 1 MB |
@@ -89,6 +89,8 @@ Pasting the install line again does the same.
 - WASD movement, also in a room you host.
 - TVs. **The TV picture probably won't show** with DXVK-macOS: it lacks the shared-texture
   locking (`IDXGIKeyedMutex`) that the game's video player uses. Note whether sound plays.
+- Headphones: plug them in or connect them while the game runs. Within a second or two the
+  game's sound should move to them, and back to the speakers when you take them off.
 
 Then open **Match3D Reborn Setup** and choose **Check for problems and updates** (it shows what
 the patch did in the last session) and **Make a bug report**.
@@ -171,6 +173,13 @@ Never give Claude your game password: log in to the game yourself.
   nothing else needs installing.
 - The patch's `ntdll.dll` (MinGW build of Wine 11.23 plus `src/ntdll/`) matches Gcenx's own
   `ntdll.dll`: the same 1481 exports and the same system call numbers.
+- The patch's `mmdevapi.dll` (Wine 11.23 plus `src/mmdevapi/`): Wine's macOS audio driver opens
+  each stream on one CoreAudio device and reports no changes, and Wine lists the devices once per
+  process, so the game kept the output it started with. The patched one asks the driver for its
+  devices once a second while a program is registered for device notifications (the game's audio
+  engine is), updates the list and the default, and sends `OnDeviceStateChanged` and
+  `OnDefaultDeviceChanged`. The game then reopens its sound on the new default, as on Windows. A
+  device chosen in winecfg still wins. Tested on Linux with a faked device list, not yet on a Mac.
 - DXMT doesn't work with this Wine build: `winemetal.so` looks up `macdrv_functions`,
   `macdrv_view_create_metal_view` and others with `dlsym`, and this build's `winemac.so` exports
   only `__wine_unix_call_funcs`. Sikarugir's engines may export them.

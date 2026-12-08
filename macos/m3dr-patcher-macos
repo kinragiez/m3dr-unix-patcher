@@ -32,8 +32,8 @@ DEFAULT_GAME_DIR="$HOME/Games/Match3D-Reborn"
 
 # Wine for macOS: the WineHQ build by Gcenx. It is an Intel (x86_64) program;
 # Apple Silicon runs it through Rosetta 2. It is upstream Wine, so the patch's
-# ntdll.dll, built from the same Wine 11.23 source, fits it (same exports,
-# same system call numbers).
+# ntdll.dll and mmdevapi.dll, built from the same Wine 11.23 source, fit it
+# (same exports, same system call numbers, same driver interface).
 MAC_WINE_VERSION="wine-11.23"
 MAC_WINE_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz"
 MAC_WINE_SHA="65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40"
@@ -71,7 +71,7 @@ SELF_DIR="$(cd "$(dirname "$SELF")" && pwd -P)"
 ORIG_ARGS=("$@")
 
 CMD="" ARG="" GAME_DIR="" PREFIX="" PATCH_SRC="" WINE_TARBALL="" WINE_DIR="" ASSUME_YES=0 OFFLINE=0
-PROBLEMS=0 WARNINGS=0 PATCH="" TMP="" UNPACK="" PY="" FFMPEG="" RENDERER="" NEED_ROSETTA=0 NTDLL_PATH="" DXVK_DIR=""
+PROBLEMS=0 WARNINGS=0 PATCH="" TMP="" UNPACK="" PY="" FFMPEG="" RENDERER="" NEED_ROSETTA=0 NTDLL_PATH="" MMDEVAPI_PATH="" DXVK_DIR=""
 PROBLEM_LIST="" UPDATE_AVAILABLE=0 PLANNED=0 GUI=0 GUI_OPT="" GUI_BG_PID="" GUI_BG_OUT="" GUI_BG_ANSWER=""
 MAC_MAJOR=0 MAC_DESC="a test machine" MAC_TOO_OLD=0
 # Development only: lets the script run on Linux with a Linux Wine 11.23
@@ -274,8 +274,8 @@ Usage: bash m3dr-patcher-macos [command] [options]
 Commands:
   (none)      install if Match3D Reborn isn't set up yet, otherwise check it
               (in Mac windows: a menu with check, start, report and remove)
-  install     set everything up: Wine 11.23 with the patched ntdll.dll,
-              DXVK-macOS, the Wine prefix, the patches, and the apps
+  install     set everything up: Wine 11.23 with the patched ntdll.dll and
+              mmdevapi.dll, DXVK-macOS, the Wine prefix, the patches, the apps
               "$APP_NAME" and "$SETUP_APP_NAME" in ~/Applications
   run         start the game (same as opening the app)
   check       check the setup and whether the current game build still matches
@@ -709,6 +709,15 @@ get_patch() {
     # The PE half of ntdll must come from the same Wine version as the rest.
     [ "$ntdll_wine" = "$MAC_WINE_VERSION" ] || die "the patch's ntdll.dll is for $ntdll_wine, but this Mac patcher uses $MAC_WINE_VERSION. Get the newest m3dr-patcher-macos from github.com/$REPO."
     [ "$(sha256 "$PATCH/dlls/ntdll.dll")" = "$ntdll_sha" ] || die "the patch is damaged: dlls/ntdll.dll doesn't match its checksum"
+    # mmdevapi.dll (patch 1.2.0 and newer), from the same Wine source.
+    MMDEVAPI_PATH=""
+    if [ -f "$PATCH/dlls/mmdevapi.dll" ]; then
+        [ "$(json_get "$PATCH/manifest.json" mmdevapi.wine_version 2>/dev/null)" = "$MAC_WINE_VERSION" ] \
+            || die "the patch's mmdevapi.dll isn't for $MAC_WINE_VERSION. Get the newest m3dr-patcher-macos from github.com/$REPO."
+        [ "$(sha256 "$PATCH/dlls/mmdevapi.dll")" = "$(json_get "$PATCH/manifest.json" mmdevapi.sha256 2>/dev/null)" ] \
+            || die "the patch is damaged: dlls/mmdevapi.dll doesn't match its checksum"
+        MMDEVAPI_PATH="$(json_get "$PATCH/manifest.json" mmdevapi.path 2>/dev/null)"
+    fi
 }
 
 # ---------------------------------------------------------------- the game --
@@ -1112,6 +1121,7 @@ print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "$U
         ok "Wine ${MAC_WINE_VERSION#wine-} installed in $WINE_DIR"
     fi
     ensure_ntdll
+    ensure_mmdevapi
     trim_gstreamer
 }
 
@@ -1146,6 +1156,28 @@ ensure_ntdll() {
         wait_wine_free
         install_file "$PATCH/dlls/ntdll.dll" "$target" || die "couldn't replace $target"
         ok "patched ntdll.dll installed (skips GameAssembly.dll's TLS callbacks)"
+    fi
+}
+
+# Puts the patch's mmdevapi.dll (Windows audio devices) into the Wine folder.
+# Wine's own takes the Mac's sound output once, when the game starts: sound
+# stayed on the speakers when headphones were plugged in or connected later.
+# The patched one notices the change within a second and tells the game,
+# which then moves its sound over, as on Windows. Wine loads it from its own
+# folder, not from the prefix.
+ensure_mmdevapi() {
+    if [ -z "$MMDEVAPI_PATH" ]; then
+        warn "patch $(cat "$PATCH/VERSION") has no mmdevapi.dll: sound won't move to headphones connected while the game runs"
+        return 0
+    fi
+    local target="$WINE_DIR/$MMDEVAPI_PATH"
+    [ -f "$target" ] || die "$target is missing: this isn't the Wine build the patch expects"
+    if cmp -s "$target" "$PATCH/dlls/mmdevapi.dll"; then
+        ok "its mmdevapi.dll is the patched one"
+    else
+        wait_wine_free
+        install_file "$PATCH/dlls/mmdevapi.dll" "$target" || die "couldn't replace $target"
+        ok "patched mmdevapi.dll installed (sound follows the Mac's output, e.g. to headphones)"
     fi
 }
 
@@ -1421,6 +1453,14 @@ check_wine() {
     if [ -n "$PATCH" ] && cmp -s "$nt" "$PATCH/dlls/ntdll.dll"; then ok "Wine ${v#wine-} with the patched ntdll.dll"
     elif grep -a -F WINE_SKIP_TLS_CALLBACKS "$nt" >/dev/null 2>&1; then warn "Wine ${v#wine-} with the patched ntdll.dll of another patch version (\"update\" replaces it)"
     else bad "Wine ${v#wine-} has the stock ntdll.dll, so the game freezes at startup. Run: bash m3dr-patcher-macos update"; fi
+    local mm="$WINE_DIR/${MMDEVAPI_PATH:-lib/wine/x86_64-windows/mmdevapi.dll}"
+    if [ -n "$PATCH" ] && [ -f "$PATCH/dlls/mmdevapi.dll" ] && cmp -s "$mm" "$PATCH/dlls/mmdevapi.dll"; then
+        ok "patched mmdevapi.dll: sound follows the Mac's output (headphones)"
+    elif grep -a -F 'new default: ' "$mm" >/dev/null 2>&1; then
+        warn "the patched mmdevapi.dll of another patch version (\"update\" replaces it)"
+    else
+        warn "Wine's stock mmdevapi.dll: sound stays on the output the game started with, not on headphones connected later (\"update\" fixes this)"
+    fi
     if is_mac; then
         [ -f "$WINE_DIR/lib/libMoltenVK.dylib" ] && ok "MoltenVK (Vulkan on Metal) comes with this Wine" || bad "MoltenVK is missing from $WINE_DIR/lib"
         [ -d "$WINE_DIR/lib/GStreamer.framework" ] && ok "GStreamer (videos) comes with this Wine" || bad "GStreamer is missing from $WINE_DIR/lib: videos stay black"
@@ -1901,6 +1941,7 @@ case "$CMD" in
         [ -f "$M3DR_HOME/patch/VERSION" ] && PATCH="$M3DR_HOME/patch"
         NTDLL_PATH="lib/wine/x86_64-windows/ntdll.dll"
         [ -n "$PATCH" ] && NTDLL_PATH="$(json_get "$PATCH/manifest.json" ntdll.path 2>/dev/null || echo "$NTDLL_PATH")"
+        [ -n "$PATCH" ] && MMDEVAPI_PATH="$(json_get "$PATCH/manifest.json" mmdevapi.path 2>/dev/null)"
         gui_busy "Checking Match3D Reborn's setup…"
         cmd_check; rc=$?
         gui_done
