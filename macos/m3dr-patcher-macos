@@ -18,7 +18,7 @@ PATCHER_VERSION="1.2.0"
 REPO="kinragiez/m3dr-unix-patcher"
 SITE="https://match3d.top/download"
 ISSUES="https://github.com/$REPO/issues"
-LATEST="https://github.com/$REPO/releases/latest/download"
+LATEST="${M3DR_LATEST_URL:-https://github.com/$REPO/releases/latest/download}"  # the variable: tests only
 BUNDLE="m3dr-linux-patch.tar.gz"  # the patch is the same for Linux and macOS
 GAME_EXE="Match3D Reborn.exe"
 APP_NAME="Match3D Reborn"
@@ -68,6 +68,7 @@ TITLE="Match3D Reborn Setup"
 SELF="$0"
 case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
 SELF_DIR="$(cd "$(dirname "$SELF")" && pwd -P)"
+ORIG_ARGS=("$@")
 
 CMD="" ARG="" GAME_DIR="" PREFIX="" PATCH_SRC="" WINE_TARBALL="" WINE_DIR="" ASSUME_YES=0 OFFLINE=0
 PROBLEMS=0 WARNINGS=0 PATCH="" TMP="" UNPACK="" PY="" FFMPEG="" RENDERER="" NEED_ROSETTA=0 NTDLL_PATH="" DXVK_DIR=""
@@ -297,9 +298,13 @@ Options:
                       downloading the newest release
   --wine-tarball FILE use a local wine-devel-11.23-macos-x64.tar.xz
   --offline           don't download anything; use what was downloaded before
+                      (and don't update m3dr-patcher-macos itself)
   --no-gui            ask in Terminal instead of Mac windows
   -y, --yes           answer every question with its default (no windows)
   --version           print the version
+
+Each run first updates m3dr-patcher-macos itself when a newer release is out
+(M3DR_NO_SELF_UPDATE=1 turns that off).
 
 Game download: $SITE    Bugs: $ISSUES
 EOF
@@ -324,6 +329,59 @@ fetch() {
 sha256() {
     if have shasum; then shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1
     else sha256sum "$1" 2>/dev/null | cut -d' ' -f1; fi
+}
+
+# A version like 1.2.0 as one number (1002000), 0 if it isn't one.
+version_num() {
+    case "$1" in "" | *[!0-9.]* | .* | *..*) echo 0; return ;; esac
+    local IFS=.
+    set -- $1
+    echo $((10#${1:-0} * 1000000 + 10#${2:-0} * 1000 + 10#${3:-0}))
+}
+
+# Every run starts with the newest released m3dr-patcher-macos. If the latest
+# release has a newer one (checked against its .sha256), it replaces this file
+# and runs again with the same arguments. If this file can't be replaced, the
+# new one goes to $M3DR_HOME (where the Setup app runs it from) and runs from
+# there. A newer local build (a test kit, the source) is never replaced by an
+# older release; a git checkout isn't touched (git pull updates it). Skipped
+# with --offline or M3DR_NO_SELF_UPDATE=1.
+self_update() {
+    local name=m3dr-patcher-macos want v target
+    [ "$OFFLINE" = 1 ] || [ -n "${M3DR_NO_SELF_UPDATE:-}" ] || [ -n "${M3DR_SELF_CHECKED:-}" ] && return 0
+    export M3DR_SELF_CHECKED=1  # once per run, also for the runs this one starts
+    tmpdir
+    if ! fetch "$LATEST/$name.sha256" "$TMP/self.sha256" quiet 2>/dev/null; then
+        info "couldn't check for a newer $name; going on with $PATCHER_VERSION"
+        return 0
+    fi
+    want="$(cut -d' ' -f1 "$TMP/self.sha256")"
+    [ -f "$SELF" ] && [ "$(sha256 "$SELF")" = "$want" ] && return 0  # this is the newest
+    if ! fetch "$LATEST/$name" "$TMP/$name" quiet 2>/dev/null || [ "$(sha256 "$TMP/$name")" != "$want" ] \
+        || ! /bin/bash -n "$TMP/$name" 2>/dev/null; then
+        warn "couldn't download the newest $name; going on with $PATCHER_VERSION"
+        return 0
+    fi
+    v="$(sed -n 's/^PATCHER_VERSION="\([0-9.]*\)".*/\1/p' "$TMP/$name" | head -1)"
+    [ "$(version_num "$v")" -gt "$(version_num "$PATCHER_VERSION")" ] || return 0
+    if [ -e "$SELF_DIR/.git" ] || [ -e "$SELF_DIR/../.git" ]; then
+        warn "$name $v is out; this is a git checkout, so update it with: git pull"
+        return 0
+    fi
+    step "Updating $name $PATCHER_VERSION to $v"
+    target="$SELF"
+    if [ ! -f "$SELF" ] || [ ! -w "$SELF" ] || [ ! -w "$SELF_DIR" ]; then
+        target="$M3DR_HOME/$name"
+        mkdir -p "$M3DR_HOME" || return 0
+    fi
+    if ! { cp "$TMP/$name" "$target.new" && chmod +x "$target.new" && mv -f "$target.new" "$target"; }; then
+        rm -f "$target.new"
+        warn "couldn't save the new $name as $target; going on with $PATCHER_VERSION"
+        return 0
+    fi
+    ok "saved as $target; starting it"
+    cleanup
+    exec /bin/bash "$target" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
 }
 
 # The folder a path points to, with links resolved (BSD readlink has no -f
@@ -1329,8 +1387,9 @@ write_app() {
 
 # "Match3D Reborn Setup" in ~/Applications: runs this patcher again in Mac
 # windows (check, repair, update, start, report, remove), without Terminal.
-# It fetches the newest patcher from GitHub first, and keeps a copy in
-# $M3DR_HOME for when the Mac is offline. Its output goes to logs/setup.log.
+# It runs the copy in $M3DR_HOME, which updates itself to the newest release
+# first (self_update), so it also works offline. Its output goes to
+# logs/setup.log.
 write_setup_app() {
     local app="$APP_DIR/$SETUP_APP_NAME.app" copy="$M3DR_HOME/m3dr-patcher-macos" exe
     if [ ! "$SELF" -ef "$copy" ]; then
@@ -1342,24 +1401,10 @@ write_setup_app() {
         printf '#!/bin/bash\n'
         printf '# Checks, repairs and updates Match3D Reborn in Mac windows. Written by m3dr-patcher-macos.\n'
         printf 'home=%q\n' "$M3DR_HOME"
-        printf 'url=%q\n' "$LATEST/m3dr-patcher-macos"
         cat <<'EOF'
-script="$home/m3dr-patcher-macos"
 mkdir -p "$home/logs"
-# version FILE: a patcher's PATCHER_VERSION as a number (1.2.0 = 1002000).
-version() {
-    local v IFS=.
-    v="$(sed -n 's/^PATCHER_VERSION="\([0-9.]*\).*/\1/p' "$1" 2>/dev/null | head -1)"
-    set -- $v
-    echo $((10#${1:-0} * 1000000 + 10#${2:-0} * 1000 + 10#${3:-0}))
-}
-# The newest patcher from GitHub, unless the copy here is newer (a test build).
-if /usr/bin/curl -fsSL --connect-timeout 10 -o "$script.new" "$url" && /bin/bash -n "$script.new" 2>/dev/null \
-    && [ "$(version "$script.new")" -ge "$(version "$script")" ]; then
-    mv -f "$script.new" "$script"
-fi
-rm -f "$script.new"
-exec /bin/bash "$script" --gui >"$home/logs/setup.log" 2>&1 </dev/null
+# The patcher updates itself to the newest release before it does anything.
+exec /bin/bash "$home/m3dr-patcher-macos" --gui >"$home/logs/setup.log" 2>&1 </dev/null
 EOF
     } >"$exe.new" && chmod +x "$exe.new" && mv -f "$exe.new" "$exe" || { warn "couldn't write $app"; return 1; }
     ok "app: $app (checks and updates the game without Terminal)"
@@ -1831,6 +1876,7 @@ esac
 [ "$ASSUME_YES" = 1 ] && GUI=0
 
 say "${B}m3dr-patcher-macos $PATCHER_VERSION${N}: Match3D Reborn on macOS"
+self_update
 if [ -z "$CMD" ]; then
     if ! installed; then CMD=install
     elif [ "$GUI" = 1 ]; then gui_menu

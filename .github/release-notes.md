@@ -20,12 +20,15 @@ On a Mac, everything after that line happens in Mac windows: the first one lists
 added to the Mac, and nothing changes before you click **Set up**. Later, the app
 **Match3D Reborn Setup** checks and updates the setup without Terminal.
 
+Both patchers keep themselves up to date: every run first checks this release page for a newer
+patcher and, if there is one, replaces itself and starts again.
+
 See the [README](https://github.com/kinragiez/m3dr-unix-patcher#readme) for details.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `m3dr-patcher` | the Linux patcher (bash) |
-| `m3dr-patcher-macos` | the Mac patcher (bash) |
+| `m3dr-patcher` | the Linux patcher (bash; `.sha256` has its checksum, which each run compares itself with) |
+| `m3dr-patcher-macos` | the Mac patcher (bash; `.sha256` likewise) |
 | `m3dr-linux-patch.tar.gz` | the patch both download: DLLs, TV helper, settings (`.sha256` has its checksum) |

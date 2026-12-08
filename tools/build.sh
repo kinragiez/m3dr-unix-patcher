@@ -4,6 +4,8 @@
 #   dist/m3dr-linux-patch.tar.gz.sha256   its checksum
 #   dist/m3dr-patcher                     the patcher itself
 #   dist/m3dr-patcher-macos               the Mac patcher (macos/)
+#   dist/m3dr-patcher(-macos).sha256      their checksums: each run of a patcher
+#                                         compares itself with these to update
 # Needs the MinGW-w64 cross compiler (x86_64-w64-mingw32-gcc), python3, and for
 # ntdll.dll (built from the Wine source) also gcc, make, bison, flex, patch and
 # curl.
@@ -99,6 +101,7 @@ build_ntdll
 
 cp tv/reborn_tv_helper.py "$OUT/tv/"
 cp tools/m3dr_tool.py "$OUT/tools/"
+# Patchers before 1.2.0 update themselves only from the copy in the patch.
 cp m3dr-patcher "$OUT/"
 # The patch's manifest also carries the checksum of the ntdll.dll built here;
 # the patcher checks the DLL against it.
@@ -115,6 +118,7 @@ tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C build -czf dis
 (cd dist && sha256sum m3dr-linux-patch.tar.gz >m3dr-linux-patch.tar.gz.sha256)
 cp m3dr-patcher macos/m3dr-patcher-macos dist/
 chmod +x dist/m3dr-patcher dist/m3dr-patcher-macos
+(cd dist && sha256sum m3dr-patcher >m3dr-patcher.sha256 && sha256sum m3dr-patcher-macos >m3dr-patcher-macos.sha256)
 echo "built patch $VERSION:"
 ls -l "$OUT/dlls" dist
 sha256sum "$OUT/dlls/ntdll.dll"

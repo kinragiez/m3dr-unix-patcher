@@ -50,9 +50,9 @@ programs. Your game folder is never changed.
    paid developer account), or a detour through System Settings to open it; a pasted line
    doesn't.
 
-   > **Not released yet:** the windows and the Setup app come with Mac patcher 1.2.0. Until that
-   > release, this line gets 1.1.0, which asks its questions in Terminal (Enter takes the
-   > suggested answer) and installs ffmpeg only through Homebrew.
+   > **Not released yet:** the windows, the Setup app and the self-update come with Mac patcher
+   > 1.2.0. Until that release, this line gets 1.1.0, which asks its questions in Terminal (Enter
+   > takes the suggested answer) and installs ffmpeg only through Homebrew.
 
 2. A window lists what the setup adds (see above). Click **Set up**.
 3. Click **Open the website**, then **Download for Windows** on the game's website. Don't unpack
@@ -127,9 +127,14 @@ Every step also works in Terminal: `bash m3dr-patcher-macos help` lists the comm
 `run`, `check`, `update`, `renderer`, `uninstall`, `report`). `--no-gui` asks in Terminal
 instead of windows, and `--yes` takes every default without asking.
 
+Every run first updates the patcher itself: if the latest release has a newer
+`m3dr-patcher-macos`, it replaces the file and starts again with the same command. `--offline`
+skips that, and `M3DR_NO_SELF_UPDATE=1` turns it off.
+
 A test kit (a ZIP with a newer `m3dr-patcher-macos`, sometimes with a `patch` folder) works the
 same way: unpack it, open Terminal, type `bash ` (with a space), drag `m3dr-patcher-macos` from
-the kit into the window and press Enter. Add ` install` before Enter to see the first window
+the kit into the window and press Enter. A kit's patcher is newer than the release, so it doesn't
+replace itself with the released one. Add ` install` before Enter to see the first window
 (what gets added) on a Mac that's set up already. If there's a `patch` folder next to the script,
 the patcher uses it instead of downloading the newest patch.
 
@@ -149,12 +154,17 @@ Never give Claude your game password: log in to the game yourself.
   `--yes` or over ssh.
 - Rosetta 2 installs through `do shell script … with administrator privileges`, so macOS's own
   password window asks, not `sudo` in Terminal.
-- The Setup app (`~/Applications/Match3D Reborn Setup.app`) is a shell script: it downloads the
-  newest `m3dr-patcher-macos` from the latest release, keeps it only if its `PATCHER_VERSION` is
-  at least the saved copy's (`~/Library/Application Support/m3dr-unix-patcher/m3dr-patcher-macos`,
-  so a test build isn't replaced by an older release), and runs it with `--gui`, its output going
-  to `logs/setup.log`. Apps the patcher writes on the Mac aren't quarantined, so Gatekeeper
-  doesn't stop them.
+- Self-update (`self_update`, the first thing every run does): it downloads
+  `m3dr-patcher-macos.sha256` from the latest release and compares it with its own file. If they
+  differ, it downloads the script, checks it against that checksum and with `bash -n`, and takes
+  it only if its `PATCHER_VERSION` is higher (a test build isn't replaced by an older release).
+  It replaces its own file by renaming, or, if it can't, saves the new one in
+  `~/Library/Application Support/m3dr-unix-patcher`, then starts it with the same arguments. It
+  doesn't touch a git checkout. `M3DR_SELF_CHECKED` stops the restarted run from checking again.
+- The Setup app (`~/Applications/Match3D Reborn Setup.app`) is a shell script: it runs the saved
+  copy `~/Library/Application Support/m3dr-unix-patcher/m3dr-patcher-macos` with `--gui`, its
+  output going to `logs/setup.log`. That copy updates itself first. Apps the patcher writes on the
+  Mac aren't quarantined, so Gatekeeper doesn't stop them.
 - Wine: `wine-devel-11.23-macos-x64.tar.xz` from Gcenx/macOS_Wine_builds. Only
   `Wine Devel.app/Contents/Resources/wine` is kept (its libraries are found relative to it). It
   bundles MoltenVK, the Vulkan loader, GStreamer (with libav, isomp4, applemedia) and Wine Mono, so

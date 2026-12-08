@@ -48,7 +48,8 @@ NVIDIA driver), and an internet connection.
    login screen.
 
 The patcher copies itself into the game folder. Run it again from there (`./m3dr-patcher`), or
-paste the same line again, to check the setup after a game update or to get a newer patch.
+paste the same line again, to check the setup after a game update or to get a newer patch. Each
+run first updates the patcher itself if a newer one is out (see [Commands](#commands)).
 
 If you prefer the browser, download `m3dr-patcher` from the
 [latest release](https://github.com/kinragiez/m3dr-unix-patcher/releases/latest), right-click it >
@@ -113,9 +114,19 @@ m3dr-patcher [command] [options]
 | `--lutris native\|flatpak` | which Lutris to use (default: whichever is installed) |
 | `--patch-dir PATH` | use a local patch folder or `.tar.gz` instead of downloading one |
 | `--wine-tarball FILE` | use a local `wine-11.23-amd64.tar.xz` instead of downloading it |
-| `--offline` | don't download anything; use what was downloaded before |
+| `--offline` | don't download anything, not even a newer patcher; use what was downloaded before |
 | `-y`, `--yes` | answer every question with its default |
 | `--version` | print the version |
+
+**The patcher updates itself.** Every run first asks the latest release whether there's a newer
+`m3dr-patcher`. It compares checksums, so it downloads the script only when it has changed. A
+newer one replaces the file and starts again with the same command; if the file can't be
+replaced, the new one is saved in `~/.local/share/m3dr-linux-patcher` and runs from there. A
+newer copy, such as a test build, is never replaced by an older release, and a git checkout isn't
+touched (it says to `git pull`). `--offline` skips the check; `M3DR_NO_SELF_UPDATE=1` turns it off.
+
+> **Not released yet:** this comes with patcher 1.2.0. Patcher 1.1.0 updates itself only when the
+> newest patch brings a newer patcher, and asks first.
 
 ## Coming from patch 1.0 (Wine 8.3)
 
@@ -217,9 +228,9 @@ Open Terminal (Applications > Utilities), paste this line and press Enter:
 curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
 ```
 
-> **Not released yet:** the windows and the Setup app come with Mac patcher 1.2.0. Until that
-> release, this line gets 1.1.0, which asks its questions in Terminal (Enter takes the suggested
-> answer) and installs ffmpeg only through Homebrew.
+> **Not released yet:** the windows, the Setup app and the self-update come with Mac patcher
+> 1.2.0. Until that release, this line gets 1.1.0, which asks its questions in Terminal (Enter
+> takes the suggested answer) and installs ffmpeg only through Homebrew.
 
 That's the only thing you type. Everything after it happens in Mac windows:
 

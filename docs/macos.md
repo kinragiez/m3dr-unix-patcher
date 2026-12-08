@@ -97,9 +97,9 @@ on the Mac aren't either *(expected)*.
    `d3d11.dll` and `d3d10core.dll` into it, imports the same registry settings as on Linux
    (`m3dr_tool.py reg-file`, 64-bit view) and maps a drive letter to the game's folder.
 8. Writes a launcher script, the app **Match3D Reborn** and the app **Match3D Reborn Setup**, and
-   runs the same checks as `m3dr-patcher check`. The Setup app downloads the newest patcher and
-   runs it in windows: check (it also asks GitHub whether there's a newer patch), start, report,
-   remove.
+   runs the same checks as `m3dr-patcher check`. The Setup app runs the patcher in windows: check
+   (it also asks GitHub whether there's a newer patch), start, report, remove. Like every run of
+   the patcher, it first updates the patcher itself to the newest release.
 
 Questions and progress come as Mac dialogs through `osascript`; `--no-gui` asks in Terminal
 instead. Commands: `install`, `run`, `check`, `update`, `renderer`, `uninstall`, `report` (see

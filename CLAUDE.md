@@ -14,7 +14,12 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
 
 ## Layout
 
-- `m3dr-patcher`: the patcher, bash. Runs with `set -uo pipefail`.
+- `m3dr-patcher`: the patcher, bash. Runs with `set -uo pipefail`. Every run starts with
+  `self_update`: if the latest release's `m3dr-patcher.sha256` differs from this file and the
+  release's script has a higher `PATCHER_VERSION`, it replaces itself (or, if it can't, saves the
+  new one in `$M3DR_HOME`) and restarts with the same arguments. Never in a git checkout (it
+  warns instead), with `--offline` or with `M3DR_NO_SELF_UPDATE=1`. `macos/m3dr-patcher-macos` has
+  the same function.
 - `tools/m3dr_tool.py`: its helper (Python standard library; PyYAML if present). Subcommands:
   `lutris-paths`, `lutris-find`, `lutris-add`, `lutris-remove`, `lutris-check`, `lutris-set`
   (updates an existing entry's config), `runtime`, `reg-file`, `tv-handlers` (reads the prefix's
@@ -23,8 +28,10 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
   git-ignored), `rebornmf.dll` and `ncrypt.dll` with MinGW, and packs
   `dist/m3dr-linux-patch.tar.gz` (what the patcher downloads from the latest release). The packed
   `manifest.json` gains the built `ntdll.dll`'s SHA-256, which the patcher checks. `dist/` also
-  gets both patcher scripts: everything in it becomes a release asset, and the install commands
-  in the README download `releases/latest/download/m3dr-patcher` and `m3dr-patcher-macos`.
+  gets both patcher scripts and their `.sha256` (for `self_update`): everything in it becomes a
+  release asset, and the install commands in the README download
+  `releases/latest/download/m3dr-patcher` and `m3dr-patcher-macos`. The patch keeps a copy of
+  `m3dr-patcher` too: patchers before 1.2.0 update themselves only from there.
 - `.github/release-notes.md`: the text of a release that CI creates (the one-line installs).
 - `manifest.json`: the Wine runner, the Wine source for `ntdll.dll` and DXVK, with SHA-256, and
   `tested_runtime`, the game builds the patch was tested with.
@@ -41,8 +48,8 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
   and DXVK-macOS, and writes its own prefix, launcher and apps instead of a Lutris entry.
   It asks in Mac windows (`osascript`; `gui_dialog`, `gui_bg` for windows that stay open while it
   works) unless `--no-gui`, `--yes` or ssh, and installs the app "Match3D Reborn Setup", which
-  downloads the newest `m3dr-patcher-macos` and runs it with `--gui`. `macos/README.md` is its
-  guide. It must run on macOS's bash 3.2 with BSD tools: no
+  runs the copy saved in `$M3DR_HOME` with `--gui` (that copy updates itself first).
+  `macos/README.md` is its guide. It must run on macOS's bash 3.2 with BSD tools: no
   `${x,,}`, `mapfile`, `declare -A`, `readlink -f` or `sha256sum` (use `shasum -a 256`); expand
   arrays that may be empty as `${a[@]+"${a[@]}"}`; no heredoc inside `$(...)`; Python snippets must
   run on Python 3.8.
@@ -61,6 +68,12 @@ curl. The first build downloads and configures Wine (about a minute); later buil
 `cache/wine/` while the source and the diff stay the same. `ntdll.dll`'s bytes depend on the MinGW
 version, so a CI build differs from a local one; the patch's manifest always carries the checksum
 of the DLL it contains.
+
+Running a patcher from this checkout never replaces it (`self_update` sees `.git` and only warns
+when a newer release is out). A copy elsewhere does update itself: set `M3DR_NO_SELF_UPDATE=1` to
+keep it as it is. To test `self_update`, point `M3DR_LATEST_URL` at a folder laid out like a
+release (`file:///path`, with `m3dr-patcher` and `m3dr-patcher.sha256`); the patch download uses
+it too.
 
 `check` only reads, so it's safe against a real install:
 
@@ -133,7 +146,7 @@ use a `PATH` without `ffmpeg` in it.
 | The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
 | The Mac's private Python (`MAC_PY_*` in `macos/m3dr-patcher-macos`) | both archives' SHA-256 from the python-build-standalone release's `SHA256SUMS`, the version in `docs/macos.md` (sources) |
 | The Mac's private ffmpeg (`MAC_FF_*`) | both ZIPs' SHA-256 (the `.sha256` next to each on ffmpeg.martin-riedl.de), the version in `macos/README.md` and in the window texts (`show_plan`) |
-| Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes. A release for a Mac-only change still needs `m3dr-patcher`'s version raised, since CI checks the tag against it. The Setup app replaces its saved patcher only with one of the same or a higher Mac version. Docs that describe an unreleased change say "isn't released yet" / "Not released yet": remove those notes in the release commit |
+| Anything users download | `PATCHER_VERSION` in `m3dr-patcher` (the release tag must be `v` + that); `PATCHER_VERSION` in `macos/m3dr-patcher-macos` when the Mac script changes. A release for a Mac-only change still needs `m3dr-patcher`'s version raised, since CI checks the tag against it. Installed patchers update themselves only to a higher `PATCHER_VERSION`, so a release whose script changed must raise it. Docs that describe an unreleased change say "isn't released yet" / "Not released yet": remove those notes in the release commit |
 
 ## When a game update breaks a fix
 
