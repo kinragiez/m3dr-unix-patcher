@@ -93,7 +93,7 @@ info() { printf '  - %s\n' "$*"; }
 warn() { printf '  %s!%s %s\n' "$YEL" "$N" "$*"; WARNINGS=$((WARNINGS + 1)); }
 bad()  {
     printf '  %s✗%s %s\n' "$RED" "$N" "$*"; PROBLEMS=$((PROBLEMS + 1))
-    PROBLEM_LIST="$PROBLEM_LIST• $*
+    PROBLEM_LIST="${PROBLEM_LIST}• $*
 "
 }
 die()  {
@@ -689,6 +689,10 @@ get_patch() {
                 # Patch 1.0 (Wine 8.3 only) is no use on a Mac; keep the newer local one.
                 warn "the newest release ($(cat "$TMP/new/VERSION")) has no Wine 11 files; keeping patch $(cat "$cur/VERSION")"
                 PATCH="$cur"
+            elif [ -f "$cur/VERSION" ] && [ "$(version_num "$(cat "$cur/VERSION")")" -gt "$(version_num "$(cat "$TMP/new/VERSION")")" ]; then
+                # A test kit's patch (--patch-dir), newer than the release: keep it.
+                info "keeping patch $(cat "$cur/VERSION"), a test build newer than the release's $(cat "$TMP/new/VERSION")"
+                PATCH="$cur"
             else
                 rm -rf "$cur" && mv "$TMP/new" "$cur" && printf '%s\n' "$want" >"$M3DR_HOME/bundle.sha256" || die "can't install the patch into $cur"
                 PATCH="$cur"
@@ -824,7 +828,7 @@ game_download_ready() {
 # folder. Sets found (get_game's) like find_game_downloads' lines.
 gui_pick_game() {
     local p
-    p="$(gui_choose_file "Choose the game's ZIP file, or “$GAME_EXE” in the game's folder:")"
+    p="$(gui_choose_file "Choose the game's ZIP file, or “${GAME_EXE}” in the game's folder:")"
     [ -n "$p" ] || return 1
     case "$p" in
         *"/$GAME_EXE")
@@ -835,7 +839,7 @@ gui_pick_game() {
 sys.exit(not any(n.endswith("Match3D Reborn.exe") for n in zipfile.ZipFile(sys.argv[1]).namelist()))' "$p" 2>/dev/null \
                 && { found="zip $p"; return 0; } ;;
     esac
-    gui_dialog caution OK "That isn't Match3D Reborn: choose the ZIP from the game's website, or “$GAME_EXE” in an unpacked game folder." OK >/dev/null
+    gui_dialog caution OK "That isn't Match3D Reborn: choose the ZIP from the game's website, or “${GAME_EXE}” in an unpacked game folder." OK >/dev/null
     return 1
 }
 
@@ -1155,7 +1159,7 @@ ensure_ntdll() {
     else
         wait_wine_free
         install_file "$PATCH/dlls/ntdll.dll" "$target" || die "couldn't replace $target"
-        ok "patched ntdll.dll installed (skips GameAssembly.dll's TLS callbacks)"
+        ok "patched ntdll.dll installed (skips GameAssembly.dll's TLS callbacks, maps big DLLs from page-aligned copies)"
     fi
 }
 
@@ -1318,6 +1322,11 @@ export WINEDEBUG="${WINEDEBUG:-fixme-all}"
 # The patched ntdll.dll skips these DLLs' TLS callbacks; without that, the
 # game's anti-tamper freezes it at startup.
 export WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll
+# Wine copies DLLs whose sections aren't page-aligned in the file into each
+# process's own memory (about 1 GB for the game and its launcher). The patched
+# ntdll.dll keeps page-aligned copies of the big ones in this folder of the
+# prefix and maps those, so macOS can drop their pages and read them again.
+export WINE_ALIGNED_DLL_CACHE=C:/ProgramData/m3dr-dll-cache
 export DOTNET_EnableWriteXorExecute=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 # Apps started from the Dock don't get Homebrew in PATH.
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -1330,6 +1339,11 @@ export MVK_CONFIG_RESUME_LOST_DEVICE=1
 # writes), queue submits in order, precise shader maths. Log level 1: errors
 # only; MoltenVK's descriptor-pool warnings came 800,000 times a session.
 export MVK_CONFIG_USE_MTLHEAP=0 MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1 MVK_CONFIG_FAST_MATH_ENABLED=0 MVK_CONFIG_LOG_LEVEL=1
+# The game needs 8 to 9 GB. On a Mac with 8 GB, macOS swaps out graphics memory
+# and the game stutters, so there rebornmf.dll loads textures at half size.
+# REBORN_TEXTURE_LIMIT in extra-env overrides it: 0 full size, 1 half, 2 quarter.
+mem="$(sysctl -n hw.memsize 2>/dev/null)"
+case "$mem" in "" | *[!0-9]*) ;; *) [ "$mem" -gt 8589934592 ] || export REBORN_TEXTURE_LIMIT=1 ;; esac
 mkdir -p "$M3DR_HOME/logs" "$M3DR_HOME/dxvk-cache"
 export DXVK_LOG_PATH="$M3DR_HOME/logs" DXVK_STATE_CACHE_PATH="$M3DR_HOME/dxvk-cache"
 case "$RENDERER" in
@@ -1404,16 +1418,23 @@ EOF
 }
 
 # A small app in ~/Applications that starts the launcher, so the game opens
-# from Launchpad, Spotlight or the Dock.
+# from Launchpad, Spotlight or the Dock. The app's process becomes the
+# launcher, then Wine with the game's launcher. The app used to start the
+# launcher in the background and quit, and the game never opened from it
+# (seen on a Mac), most likely because launchd ends the processes an app
+# leaves in its process group when the app quits. The game itself gets its own
+# session from Wine, so it doesn't depend on the app.
 write_app() {
-    local app="$APP_DIR/$APP_NAME.app"
+    local app="$APP_DIR/$APP_NAME.app" exe
     mkdir -p "$app/Contents/MacOS" && write_plist "$app" match3d-reborn launcher "$APP_NAME" || { warn "couldn't create $app"; return 1; }
+    exe="$app/Contents/MacOS/match3d-reborn"
     {
         printf '#!/bin/bash\n'
         printf '# Starts Match3D Reborn through Wine. Written by m3dr-patcher-macos.\n'
-        printf 'launcher=%q\n' "$LAUNCHER"
-        printf 'nohup "$launcher" >/dev/null 2>&1 </dev/null &\n'
-    } >"$app/Contents/MacOS/match3d-reborn" && chmod +x "$app/Contents/MacOS/match3d-reborn" || { warn "couldn't write $app"; return 1; }
+        printf '# The game runs in this process: macOS ends what an app leaves running\n'
+        printf '# in the background once the app itself has quit.\n'
+        printf 'exec %q >/dev/null 2>&1 </dev/null\n' "$LAUNCHER"
+    } >"$exe.new" && chmod +x "$exe.new" && mv -f "$exe.new" "$exe" || { warn "couldn't write $app"; return 1; }
     ok "app: $app (Launchpad and Spotlight find it as \"$APP_NAME\")"
 }
 
@@ -1521,6 +1542,14 @@ check_prefix() {
         wined3d-vulkan) ok "renderer: wined3d with Vulkan" ;;
         *) bad "unknown renderer \"$RENDERER\" in $CONFIG" ;;
     esac
+    # WINE_ALIGNED_DLL_CACHE in the launcher (C:/ProgramData/m3dr-dll-cache)
+    local cache="$PREFIX/drive_c/ProgramData/m3dr-dll-cache" n
+    n="$(find "$cache" -maxdepth 1 -type f -name '*-1-*.dll' 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "${n:-0}" -gt 0 ]; then
+        ok "page-aligned copies of $n big DLLs ($(du -sk "$cache" | awk '{printf "%d", $1 / 1024}') MB): they take less memory"
+    else
+        info "no page-aligned DLL copies yet: the game makes them when it starts (in $(tildify "$cache"))"
+    fi
 }
 
 check_launcher() {
@@ -1567,7 +1596,7 @@ rebornmf_log() {
 
 check_last_session() {
     step "Last game session"
-    local log user="${USER:-$(id -un)}" view
+    local log user="${USER:-$(id -un)}" view pat
     log="$(rebornmf_log)"
     if [ -z "$log" ]; then
         if [ -f "$LOG_DIR/wine.log" ]; then
@@ -1580,9 +1609,12 @@ check_last_session() {
     # The helper reads the log from where Wine 8.3 kept it; show it a copy there.
     tmpdir
     view="$TMP/logview/drive_c/users/$user/Temp"
+    pat="$view/rebornmf.log"
     mkdir -p "$view" && cp "$log" "$view/rebornmf.log"
     while read -r level text; do
-        text="${text//"$view/rebornmf.log"/$log}"
+        # Not ${text//"$view/..."/$log}: bash 3.2 ends the pattern at the
+        # first slash, even inside quotes.
+        case "$text" in *"$pat"*) text="${text%%"$pat"*}$log${text#*"$pat"}" ;; esac
         case "$level" in OK) ok "$text" ;; WARN) warn "$text" ;; FAIL) bad "$text" ;; *) info "$text" ;; esac
     done < <(tool log-summary --prefix "$TMP/logview" --native-seeking)
     if [ "$RENDERER" = dxvk ] && [ -f "$LOG_DIR/wine.log" ] && ! ls "$LOG_DIR"/*d3d11.log >/dev/null 2>&1; then
@@ -1604,12 +1636,26 @@ check_patch_update() {
     [ "$OFFLINE" = 1 ] && { info "skipped (--offline)"; return 0; }
     tmpdir
     if ! fetch "$LATEST/$BUNDLE.sha256" "$TMP/latest.sha256" quiet; then info "couldn't reach GitHub"; return 0; fi
+    local mine rel=""
     if [ "$(cut -d' ' -f1 "$TMP/latest.sha256")" = "$(cat "$M3DR_HOME/bundle.sha256" 2>/dev/null)" ]; then
         ok "the patch is up to date"
-    else
-        UPDATE_AVAILABLE=1
-        info "an update for the patch is on GitHub"
+        return 0
     fi
+    # A patch from a test kit (--patch-dir) leaves no bundle.sha256. Offer the
+    # release only if it's newer: "update" would otherwise put back an older patch.
+    mine="$(cat "$M3DR_HOME/patch/VERSION" 2>/dev/null)"
+    if [ ! -f "$M3DR_HOME/bundle.sha256" ] && [ -n "$mine" ]; then
+        rm -rf "$TMP/release" && mkdir -p "$TMP/release" \
+            && fetch "$LATEST/$BUNDLE" "$TMP/release.tar.gz" quiet \
+            && tar -xzf "$TMP/release.tar.gz" -C "$TMP/release" --strip-components=1 2>/dev/null \
+            && rel="$(cat "$TMP/release/VERSION" 2>/dev/null)"
+        if [ -n "$rel" ] && [ "$(version_num "$mine")" -gt "$(version_num "$rel")" ]; then
+            ok "patch $mine is a test build, newer than the release ($rel)"
+            return 0
+        fi
+    fi
+    UPDATE_AVAILABLE=1
+    info "an update for the patch is on GitHub"
 }
 
 # The problems found, for a Mac window: without the Terminal commands.
@@ -1648,29 +1694,29 @@ show_plan() {
     [ "$MAC_TOO_OLD" = 1 ] && die "$MAC_DESC is too old: Wine 11 needs macOS 10.15 (Catalina) or newer."
     step "What this Mac needs"
     if [ "$NEED_ROSETTA" = 1 ]; then
-        add="$add• Rosetta 2, from Apple: lets this Mac run Intel programs such as Wine. Installing it means agreeing to Apple's license for it; macOS asks for your password.$NL"
+        add="${add}• Rosetta 2, from Apple: lets this Mac run Intel programs such as Wine. Installing it means agreeing to Apple's license for it; macOS asks for your password.$NL"
     elif [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
-        have="$have• Rosetta 2$NL"
+        have="${have}• Rosetta 2$NL"
     fi
-    if find_python; then have="$have• Python ($(tildify "$PY"))$NL"
-    else add="$add• Python $MAC_PY_VERSION (25 MB): runs the setup's helpers. A private copy, only for this game.$NL"; need=$((need + 100)); fi
+    if find_python; then have="${have}• Python ($(tildify "$PY"))$NL"
+    else add="${add}• Python $MAC_PY_VERSION (25 MB): runs the setup's helpers. A private copy, only for this game.$NL"; need=$((need + 100)); fi
     if [ -f "$WINE_DIR/bin/wine" ] && [ "$(wine_dir_version "$WINE_DIR")" = "$MAC_WINE_VERSION" ]; then
-        have="$have• Wine ${MAC_WINE_VERSION#wine-}$NL"
+        have="${have}• Wine ${MAC_WINE_VERSION#wine-}$NL"
     else
-        add="$add• Wine ${MAC_WINE_VERSION#wine-} (226 MB download, 1 GB): runs Windows games on a Mac.$NL"; need=$((need + 1300))
+        add="${add}• Wine ${MAC_WINE_VERSION#wine-} (226 MB download, 1 GB): runs Windows games on a Mac.$NL"; need=$((need + 1300))
     fi
-    if [ -f "$M3DR_HOME/dxvk-macos-$MAC_DXVK_VERSION/x64/d3d11.dll" ]; then have="$have• DXVK-macOS$NL"
-    else add="$add• DXVK-macOS ${MAC_DXVK_VERSION%-async} (3 MB): draws the game's 3D graphics with Metal.$NL"; fi
-    if find_ffmpeg; then have="$have• ffmpeg ($(tildify "$FFMPEG"))$NL"
-    elif private_ffmpeg_ok; then add="$add• ffmpeg $MAC_FF_VERSION (30 MB): plays links on the in-game TVs.$NL"; need=$((need + 100))
-    else add="$add• ffmpeg, for links on the in-game TVs (optional; on this macOS, install it with Homebrew).$NL"; fi
-    add="$add• The Match3D Reborn patch (1 MB): the fixes that make the game work under Wine.$NL"
+    if [ -f "$M3DR_HOME/dxvk-macos-$MAC_DXVK_VERSION/x64/d3d11.dll" ]; then have="${have}• DXVK-macOS$NL"
+    else add="${add}• DXVK-macOS ${MAC_DXVK_VERSION%-async} (3 MB): draws the game's 3D graphics with Metal.$NL"; fi
+    if find_ffmpeg; then have="${have}• ffmpeg ($(tildify "$FFMPEG"))$NL"
+    elif private_ffmpeg_ok; then add="${add}• ffmpeg $MAC_FF_VERSION (30 MB): plays links on the in-game TVs.$NL"; need=$((need + 100))
+    else add="${add}• ffmpeg, for links on the in-game TVs (optional; on this macOS, install it with Homebrew).$NL"; fi
+    add="${add}• The Match3D Reborn patch (1 MB): the fixes that make the game work under Wine.$NL"
     prefix="${PREFIX:-$(conf PREFIX)}"
-    [ -f "${prefix:-$DEFAULT_PREFIX}/system.reg" ] || add="$add• A Windows folder for the game (a Wine prefix, 500 MB).$NL"
-    add="$add• The apps “$APP_NAME” and “$SETUP_APP_NAME” in Applications (in your home folder).$NL"
-    if find_game_dir; then have="$have• Match3D Reborn ($(tildify "$GAME_DIR"))$NL"
+    [ -f "${prefix:-$DEFAULT_PREFIX}/system.reg" ] || add="${add}• A Windows folder for the game (a Wine prefix, 500 MB).$NL"
+    add="${add}• The apps “${APP_NAME}” and “${SETUP_APP_NAME}” in Applications (in your home folder).$NL"
+    if find_game_dir; then have="${have}• Match3D Reborn ($(tildify "$GAME_DIR"))$NL"
     else
-        add="$add• Match3D Reborn itself: you download it from the game's website and the setup unpacks it (about 12 GB).$NL"
+        add="${add}• Match3D Reborn itself: you download it from the game's website and the setup unpacks it (about 12 GB).$NL"
         need=$((need + 20000))
     fi
     free="$(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 {print int($4 / 1024)}')"
@@ -1701,13 +1747,13 @@ gui_result() {
     [ "$GUI" = 1 ] || return 0
     local NL=$'\n' msg ans icon=note def="Start the game"
     case "$1" in
-        installed) msg="Match3D Reborn is set up.${NL}${NL}Start it any time with the app “$APP_NAME” (in Launchpad, or search for it with Spotlight). Log in as usual; the first start takes a little longer.${NL}${NL}To check or update the setup later, open “$SETUP_APP_NAME”." ;;
+        installed) msg="Match3D Reborn is set up.${NL}${NL}Start it any time with the app “${APP_NAME}” (in Launchpad, or search for it with Spotlight). Log in as usual; the first start takes a little longer.${NL}${NL}To check or update the setup later, open “${SETUP_APP_NAME}”." ;;
         updated) msg="Match3D Reborn's setup is updated." ;;
         *) msg="Match3D Reborn's setup looks right." ;;
     esac
     if [ "$PROBLEMS" -gt 0 ]; then
         icon=caution def=Done
-        msg="$msg${NL}${NL}The check found problems:${NL}$(problem_text)${NL}${NL}For help, open “$SETUP_APP_NAME”, choose “Make a bug report” and send the file it makes with an issue on GitHub."
+        msg="$msg${NL}${NL}The check found problems:${NL}$(problem_text)${NL}${NL}For help, open “${SETUP_APP_NAME}”, choose “Make a bug report” and send the file it makes with an issue on GitHub."
     fi
     [ -t 1 ] && msg="$msg${NL}${NL}You can close the Terminal window."
     ans="$(gui_dialog "$icon" "$def" "$msg" Done "Start the game")" || return 0
@@ -1816,14 +1862,17 @@ cmd_uninstall() {
     say "The game files themselves are never touched."
     local app="$APP_DIR/$APP_NAME.app" setup_app="$APP_DIR/$SETUP_APP_NAME.app"
     wait_wine_free
-    if [ -d "$app" ] && ask "Remove the app “$APP_NAME” ($(tildify "$app"))?" y; then rm -rf "$app" && ok "removed $app"; fi
+    if [ -d "$app" ] && ask "Remove the app “${APP_NAME}” ($(tildify "$app"))?" y; then rm -rf "$app" && ok "removed $app"; fi
     if [ -n "$PREFIX" ] && [ -d "$PREFIX" ] && ask "Delete the game's Windows folder, the Wine prefix $(tildify "$PREFIX")? It holds your game login and settings." n; then
         rm -rf "$PREFIX" && ok "deleted $PREFIX"
     fi
+    # Copies of the game's DLLs that only the patched ntdll.dll uses; it makes them again when needed.
+    [ -n "$PREFIX" ] && [ -d "$PREFIX/drive_c/ProgramData/m3dr-dll-cache" ] \
+        && rm -rf "$PREFIX/drive_c/ProgramData/m3dr-dll-cache" && ok "deleted the page-aligned DLL copies in the prefix"
     if [ -d "$M3DR_HOME" ] && ask "Delete Wine, DXVK, Python, ffmpeg, the TV helper, logs and settings ($(tildify "$M3DR_HOME"))?" n; then
         rm -rf "$M3DR_HOME" && ok "deleted $M3DR_HOME"
         [ -d "$setup_app" ] && rm -rf "$setup_app" && ok "removed $setup_app (it needs those files)"
-    elif [ -d "$setup_app" ] && ask "Remove the app “$SETUP_APP_NAME” ($(tildify "$setup_app"))?" n; then
+    elif [ -d "$setup_app" ] && ask "Remove the app “${SETUP_APP_NAME}” ($(tildify "$setup_app"))?" n; then
         rm -rf "$setup_app" && ok "removed $setup_app"
     fi
     [ -d "$HOME/.cache/match3d-reborn-tv" ] && ask "Delete the TV video cache (~/.cache/match3d-reborn-tv)?" y \

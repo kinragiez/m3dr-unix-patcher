@@ -37,10 +37,17 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
 - `manifest.json`: the Wine runner, the Wine source for `ntdll.dll` and `mmdevapi.dll`, DXVK, with
   SHA-256, and `tested_runtime`, the game builds the patch was tested with.
 - `src/rebornmf/`: `rebornmf.c` (scheme handlers, TV backend switch, http via the helper),
-  `d3dbridge.c` (shared-texture bridge, media engine hooks and seeking), `wasd.c` (WASD fixes).
-  `tests/` holds small Windows programs that exercise the DLL under Wine.
-- `src/ntdll/`: `skip-tls-callbacks.diff`, the change to Wine's `dlls/ntdll/loader.c` that skips
-  the TLS callbacks of the DLLs in `WINE_SKIP_TLS_CALLBACKS`. LGPL.
+  `d3dbridge.c` (shared-texture bridge, with its own keyed mutex where DXVK-macOS has none; media
+  engine hooks and seeking), `wasd.c` (WASD fixes), `texlimit.c` (Unity's texture limit from
+  `REBORN_TEXTURE_LIMIT`). `tests/` holds small Windows programs that exercise the DLL under Wine:
+  `bridgetest.c` shares video frames the way AVPro does (run it with DXVK-macOS's `d3d11.dll` in a
+  test prefix to test the Mac path on Linux), `texlimittest.c` runs `texlimit.c` against
+  `fakeunity.c`, a stand-in `UnityPlayer.dll`.
+- `src/ntdll/`: two changes to Wine's `dlls/ntdll/loader.c`, applied in this order. LGPL.
+  `skip-tls-callbacks.diff` skips the TLS callbacks of the DLLs in `WINE_SKIP_TLS_CALLBACKS`.
+  `aligned-dll-cache.diff` maps DLLs of 8 MB or more whose sections aren't page-aligned in the file
+  from page-aligned copies in the folder `WINE_ALIGNED_DLL_CACHE` names, instead of Wine reading
+  them into private memory.
 - `src/mmdevapi/`: `follow-default-device.diff`, the change to Wine's `dlls/mmdevapi/devenum.c`
   that re-reads the audio driver's devices once a second and tells programs when the default
   output changes. Only the Mac patcher installs it (Wine's macOS driver doesn't follow the
@@ -54,10 +61,13 @@ fix. [docs/macos.md](docs/macos.md) covers the Mac setup and its limits.
   It asks in Mac windows (`osascript`; `gui_dialog`, `gui_bg` for windows that stay open while it
   works) unless `--no-gui`, `--yes` or ssh, and installs the app "Match3D Reborn Setup", which
   runs the copy saved in `$M3DR_HOME` with `--gui` (that copy updates itself first).
-  `macos/README.md` is its guide. It must run on macOS's bash 3.2 with BSD tools: no
+  `macos/README.md` is its guide (the development notes are in `docs/macos.md`). It must run on macOS's bash 3.2 with BSD tools: no
   `${x,,}`, `mapfile`, `declare -A`, `readlink -f` or `sha256sum` (use `shasum -a 256`); expand
   arrays that may be empty as `${a[@]+"${a[@]}"}`; no heredoc inside `$(...)`; Python snippets must
-  run on Python 3.8.
+  run on Python 3.8. Write `${var}` when a non-ASCII character follows a variable: bash 3.2 in a
+  UTF-8 Terminal reads `$var•` or `$var”` as a longer, unset name (`set -u` then stops the script).
+  In `${var//pattern/repl}`, a `/` inside a quoted pattern still ends the pattern; use `case` and
+  `${var%%"$pat"*}` / `${var#*"$pat"}` instead.
 
 ## Build and test
 
@@ -146,9 +156,10 @@ use a `PATH` without `ffmpeg` in it.
 | The videoApi byte pattern in `rebornmf.c` (`find_sites`) | `TV_SITE` in `tools/m3dr_tool.py` |
 | A log message in the DLL | the parser in `log_summary` in `tools/m3dr_tool.py` |
 | The CLSIDs in `rebornmf.c` | `HTTP_CLSID` / `FILE_CLSID` in `tools/m3dr_tool.py`; a replaced CLSID goes into `OLD_HTTP_CLSIDS` so installs and uninstalls remove it |
-| Wine version | `manifest.json`: `wine` (URL and SHA-256), `ntdll` (`wine_version`, source URL and SHA-256) and `mmdevapi` (`wine_version`); check that `src/ntdll/skip-tls-callbacks.diff` and `src/mmdevapi/follow-default-device.diff` still apply; the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
+| Wine version | `manifest.json`: `wine` (URL and SHA-256), `ntdll` (`wine_version`, source URL and SHA-256) and `mmdevapi` (`wine_version`); check that the diffs in `src/ntdll/` and `src/mmdevapi/follow-default-device.diff` still apply; the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
 | DXVK version | `manifest.json` (URL and SHA-256), and the docs that name the version. DXVK-macOS (`MAC_DXVK_*` in `macos/m3dr-patcher-macos`) is a separate build with its own version |
 | The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
+| The DLL copies' folder `C:/ProgramData/m3dr-dll-cache` | `ALIGNED_DIR` in `tools/m3dr_tool.py`, `WINE_ALIGNED_DLL_CACHE` in the Mac launcher (`write_launcher`), `check_prefix` and the uninstall in both patchers. The copies' names end in `-1-<DLL name>` (`aligned-dll-cache.diff`); the checks count `*-1-*.dll`, so a new name format must keep that or change them too. To measure the change, load the DLLs in a small program (`LoadLibraryEx` with `DONT_RESOLVE_DLL_REFERENCES`, then read every page) and compare `Anonymous` in `/proc/PID/smaps_rollup` with and without the variable |
 | The mmdevapi change (`src/mmdevapi/`) | nothing else (as for ntdll). `check` in the Mac patcher recognises a patched `mmdevapi.dll` by its trace text `new default: `; keep that string. To test on Linux, give a test build a fake device list (default index, hidden device) and run a program that registers an `IMMNotificationClient`; Wine loads builtin DLLs from its own folder, so swap the DLL in a full copy of the runner (symlinked copies resolve back to the original) |
 | The Mac's private Python (`MAC_PY_*` in `macos/m3dr-patcher-macos`) | both archives' SHA-256 from the python-build-standalone release's `SHA256SUMS`, the version in `docs/macos.md` (sources) |
 | The Mac's private ffmpeg (`MAC_FF_*`) | both ZIPs' SHA-256 (the `.sha256` next to each on ffmpeg.martin-riedl.de), the version in `macos/README.md` and in the window texts (`show_plan`) |
@@ -189,3 +200,6 @@ use a `PATH` without `ffmpeg` in it.
 - Bash: with `pipefail`, `cmd | grep -q` can fail when `grep` exits early. Use `grep >/dev/null`,
   `[[ ... ]]` or a temp file. Snippets in `python3 -c '...'` can't contain an apostrophe.
 - User-facing messages: plain language, say what to do next.
+- The guides (`README.md`, `macos/README.md`) are for players, many of them not technical: short
+  steps first, plain words, a "how the fixes work" table in everyday terms. Technical details go
+  into `docs/` or into the collapsed "For advanced users" sections.

@@ -1,61 +1,172 @@
 # Match3D Reborn Unix Patcher
 
-`m3dr-patcher` sets up [Match3D Reborn](https://match3d.top/) on Linux through
-[Lutris](https://lutris.net/), with the fixes the game needs under Wine:
+Play the Windows game [Match3D Reborn](https://match3d.top/) on **Linux**, and, as a test
+version, on a **Mac**. You paste one line, and the patcher sets up everything else: the game, the
+software it needs, and the fixes that make it work.
 
-- the game starts (it freezes on current Wine and Proton);
-- the launcher can check for and install updates;
-- in-game TVs play YouTube and other links, with seeking, rewinding and synced positions;
-- WASD movement works, including in rooms you host.
+**With the patch:**
 
-It's one script. It downloads the newest patch from this repository's releases, installs Lutris
-if needed, checks the system packages the game needs, installs Wine 11.23 (with a patched
-`ntdll.dll`) and DXVK into Lutris, creates a Wine prefix, applies the patch and adds Match3D Reborn
-to Lutris. When the game is
-already installed, it checks whether the current game build still matches the patch instead.
+- ✅ the game starts (without it, it freezes on current Wine and Proton);
+- ✅ the launcher installs game updates;
+- ✅ in-game TVs play YouTube and other links, with seeking and synced positions;
+- ✅ WASD movement works, also in rooms you host.
 
-The patch was tested with game release `reborn-2026.12.04.297`, on Ubuntu 26.10 with the
-native Lutris 0.5.22. For the details, see [docs/how-it-works.md](docs/how-it-works.md).
+> [!NOTE]
+> This project is not made by or affiliated with the Match3D Reborn developers.
 
-On a Mac, `macos/m3dr-patcher-macos` sets the game up with the same patch and Wine for macOS. It's
-a test version: the game runs, but rooms are darker than on Linux; see [macOS](#macos).
+**On this page:** [Install on Linux](#install-on-linux) ·
+[Install on a Mac](#install-on-a-mac) · [What the patcher does](#what-the-patcher-does) ·
+[How the fixes work](#how-the-fixes-work) · [After a game update](#after-a-game-update) ·
+[If something goes wrong](#if-something-goes-wrong) · [Uninstall](#uninstall) ·
+[For advanced users](#for-advanced-users)
 
-This project is not made by or affiliated with the Match3D Reborn developers.
+## Install on Linux
 
-## Install
+**You need:** a 64-bit Linux PC, a graphics driver with Vulkan (Mesa for AMD and Intel, or
+NVIDIA's own driver; most PCs have one), about 22 GB of free disk space and an internet
+connection.
 
-You need a 64-bit (x86_64) Linux PC with a Vulkan graphics driver (Mesa for AMD and Intel, or the
-NVIDIA driver), and an internet connection.
-
-1. **Run the patcher.** Open a terminal, paste this line and press Enter:
+1. **Open a terminal, paste this line and press Enter:**
 
    ```bash
    curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher && bash m3dr-patcher
    ```
 
-2. **Download the game when the website opens:** on
-   [match3d.top/download](https://match3d.top/download), click **Download for Windows**. The
-   patcher notices the ZIP in your Downloads folder by itself and extracts it (to
-   `~/Games/Match3D-Reborn` unless you pick another folder). If you downloaded it before, it
-   finds it straight away.
+2. **Download the game when its website opens.** On
+   [match3d.top/download](https://match3d.top/download), click **Download for Windows**. You
+   don't need to do anything with the file: the patcher finds it in your Downloads folder and
+   unpacks it. If you downloaded it before, it finds that one.
 
-3. **Answer its questions.** Enter takes the suggested answer. It asks before it changes anything
-   outside its own folders, such as installing Lutris or system packages (with `sudo`). At the
-   end it offers to start the game.
+3. **Answer the patcher's questions.** Pressing Enter takes the suggested answer. It asks before
+   it installs anything on your system, such as Lutris, and may ask for your password for that.
 
-4. **Play.** Later, start **Match3D Reborn** from Lutris. The first start installs the game's
-   updates, then shows the login. Reborn needs its own account; you create it on the game's
+4. **Play.** At the end the patcher offers to start the game. Later, start **Match3D Reborn**
+   from [Lutris](https://lutris.net/), the game library app. The first start installs the
+   game's updates, then shows the login. Reborn needs its own account: create it on the game's
    login screen.
 
-The patcher copies itself into the game folder. Run it again from there (`./m3dr-patcher`), or
-paste the same line again, to check the setup after a game update or to get a newer patch. Each
-run first updates the patcher itself if a newer one is out (see [Commands](#commands)).
+> [!TIP]
+> Paste the same line again any time: once the game is set up, it checks your setup and offers
+> newer fixes. The patcher also keeps itself up to date.
 
-If you prefer the browser, download `m3dr-patcher` from the
-[latest release](https://github.com/kinragiez/m3dr-unix-patcher/releases/latest), right-click it >
-Properties > allow running it as a program, and run it from a terminal.
+It was tested with game release `reborn-2026.12.04.297` on Ubuntu 26.10. It knows how to install
+packages on Ubuntu, Debian, Mint, Pop!_OS, Fedora, Arch, Manjaro, openSUSE, Void and Solus, and
+uses the Lutris Flatpak on the Steam Deck (see [Linux distributions](#linux-distributions)).
 
-### What it does, step by step
+## Install on a Mac
+
+**Test version.** The game runs on a Mac, but rooms look darker than on Linux, and it stutters,
+most of all on Macs with 8 GB of memory.
+
+Open **Terminal** (Applications > Utilities), paste this line and press Enter:
+
+```bash
+curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
+```
+
+That's the only thing you type. Everything after it happens in Mac windows, and nothing changes
+before you click **Set up**. The **[Mac guide](macos/README.md)** walks you through it.
+
+> [!NOTE]
+> Version 1.2.0 isn't released yet. Until it is, this line installs 1.1.0, which asks its
+> questions in Terminal and shows no picture on the in-game TVs.
+
+## What the patcher does
+
+It does these steps for you, and asks before each bigger one:
+
+1. **Downloads the newest patch** from this project's releases and checks that it arrived
+   intact.
+2. **Installs Lutris** if you don't have it, and the system packages the game needs, for example
+   for playing videos.
+3. **Installs Wine for this game.** [Wine](https://www.winehq.org/) runs Windows programs on
+   Linux. The patcher adds its own copy of Wine 11.23 to Lutris, with the patch's fixes in it.
+   Your other Wine versions and games stay as they are.
+4. **Creates a Windows folder for the game** (a "Wine prefix", in `~/Games/match3d-reborn-prefix`)
+   and puts the patch's files and settings into it.
+5. **Adds Match3D Reborn to Lutris**, ready to start.
+6. **Checks everything** and prints a summary: ✓ means fine, **!** is worth a look, ✗ needs
+   fixing (the line says how).
+
+It never changes the game's own files.
+
+## How the fixes work
+
+Match3D Reborn is made for Windows. Wine lets Windows programs run on Linux and on a Mac, but with
+this game, Wine on its own runs into a few problems. Here is each one, and what the patch does
+about it:
+
+| Without the patch | What the patch does |
+| --- | --- |
+| **The game freezes before its window opens.** | When the game loads its main file, a copy-protection routine in it runs. On current Wine that routine never finishes, and the game waits forever. Older Wine versions (8.1 to 8.3) didn't run it, and the game worked. The patch's version of Wine skips that routine for this one file. |
+| **The launcher can't install game updates.** | The game's updater refuses to work from the drive Wine normally uses for your files (Z:). The patcher gives the game folder its own drive letter, and sets a few Windows settings the launcher needs. |
+| **TVs stay on "Loading video…"** | The game asks for a Windows 10 video player that Wine doesn't have. While the game runs, the patch switches it to the video player Wine does support. That player can't stream YouTube-style links, so a small helper program downloads each video with [ffmpeg](https://ffmpeg.org/) first and hands the game an ordinary video file. |
+| **TVs play sound but no picture.** | The video player passes each frame to the game through shared graphics memory, which Wine can't share. The patch copies each frame across instead. *(On a Mac: version 1.2.0, not released yet.)* |
+| **WASD doesn't move you in rooms you host.** | The game's own movement code doesn't run while you host the room you're in. The patch skips that check. It also ignores Ctrl and Alt keys that Wine forgot to release, which blocked WASD too. |
+| **Wine uses more memory than it needs.** | Wine loads the game's biggest files completely into memory, about 1 GB. The patch's Wine uses copies laid out so that the system can leave the unused parts on disk. *(Version 1.2.0, not released yet.)* |
+| **Mac:** sound stays on the speakers when you plug in headphones. | The patch adds a fixed sound component to the Mac's Wine, which follows the Mac's sound output. *(Version 1.2.0, not released yet.)* |
+| **Mac with 8 GB:** the game needs more memory than there is. | The patch loads the room's textures at half size. *(Version 1.2.0, not released yet.)* |
+
+The fixes inside the game happen in memory while it runs: the game's files on disk stay
+untouched. Each fix first checks that the game's code is exactly what it expects. If a game
+update changed that code, that one fix switches itself off, and the rest of the game keeps
+working.
+
+For the technical details, see [docs/how-it-works.md](docs/how-it-works.md), and for the Mac,
+[docs/macos.md](docs/macos.md).
+
+## After a game update
+
+The game's launcher updates the game by itself. Most updates don't affect the patch. To make
+sure, run the patcher again (paste the install line, or run `./m3dr-patcher` in the game folder,
+where the patcher keeps a copy of itself). Look at the part **"Checking the game build against
+the patches"**:
+
+- **"tested with this patch"**: all good.
+- **"not one the patch was tested with, but the code it patches is unchanged"**: a new game
+  build, but the patch should keep working.
+- **A ✗ line**: the update changed something a fix needs. That fix switches itself off; the game
+  still works without it. Wait for a new patch (the patcher offers it when it's out), or
+  [tell us](https://github.com/kinragiez/m3dr-unix-patcher/issues).
+
+The part **"Last game session"** shows what the patch did the last time you played: TVs, WASD,
+how many TV links played.
+
+## If something goes wrong
+
+1. **Run the patcher again** and read the ✗ lines. Most of them say what to do.
+2. **Look for your problem here:**
+
+   | Problem | What to do |
+   | --- | --- |
+   | The game freezes before its window appears | Run `./m3dr-patcher update`. Lutris probably isn't using the patch's Wine (`wine-11.23-amd64-m3dr`) for the game any more. |
+   | TVs show the link but stay black | Wait a little: a TV starts once its video is downloaded, from a few seconds up to a minute for a long one. Live streams don't work. If no TV ever plays, the patcher's check lists what's missing. |
+   | The launcher closes with error 0xe0434352 | In Lutris, open the game's Wine options and remove the DLL override for `mscoree`. |
+   | The launcher shows a crypto or update error | Run `./m3dr-patcher update`. |
+   | "Match3D Reborn is running" during an update | Close the game and its launcher first. |
+
+3. **Still stuck?** Run `./m3dr-patcher report`. It saves the patcher's checks and the game's
+   logs in one file in your home folder. [Open an issue](https://github.com/kinragiez/m3dr-unix-patcher/issues)
+   and attach it.
+
+> [!WARNING]
+> Look through the report before you share it. It can contain your Reborn user name, room names
+> and folder names.
+
+## Uninstall
+
+```bash
+./m3dr-patcher uninstall
+```
+
+It asks about each part separately: the patch, the game's Windows folder, the Lutris entry, the
+patcher's Wine and its downloads. The game folder itself is never deleted; remove it yourself if
+you want.
+
+## For advanced users
+
+<details>
+<summary><b>What the patcher does, in technical terms</b></summary>
 
 1. Downloads the newest patch (`m3dr-linux-patch.tar.gz`) from this repository's releases and
    checks its SHA-256.
@@ -65,15 +176,19 @@ Properties > allow running it as a program, and run it from a terminal.
    Vulkan driver, and offers to install what's missing.
 4. Installs Kron4ek's `wine-11.23-amd64` into Lutris's Wine runners as `wine-11.23-amd64-m3dr`
    (checksum-pinned) and replaces its `ntdll.dll` with the patch's, which can skip one DLL's TLS
-   callbacks. DXVK 2.6.2 goes into Lutris's runtime folder if Lutris doesn't have it.
+   callbacks and maps the game's big DLLs from page-aligned copies (less memory). DXVK 2.6.2 goes
+   into Lutris's runtime folder if Lutris doesn't have it.
 5. Creates a Wine prefix (default `~/Games/match3d-reborn-prefix`), copies `rebornmf.dll` into it,
    writes the registry settings and maps a drive letter to the game's folder.
 6. Adds a **Match3D Reborn** entry to Lutris: `wine-11.23-amd64-m3dr`, DXVK on,
-   `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll` and two .NET environment variables. Lutris's game
-   list is backed up first.
+   `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`, `WINE_ALIGNED_DLL_CACHE` (the folder for those
+   copies) and two .NET environment variables. Lutris's game list is backed up first.
 7. Checks the game files against the patch and prints a summary.
 
-### Distributions
+</details>
+
+<details>
+<summary><b>Linux distributions</b></summary>
 
 The patcher knows the package names for these package managers. On others it tells you what to
 install.
@@ -91,7 +206,10 @@ install.
 The Flatpak Lutris works too (`--lutris flatpak`), but it hasn't been tested as much as the
 native one.
 
-## Commands
+</details>
+
+<details>
+<summary><b>Commands and options</b></summary>
 
 ```
 m3dr-patcher [command] [options]
@@ -100,9 +218,9 @@ m3dr-patcher [command] [options]
 | Command | What it does |
 | --- | --- |
 | *(none)* | `install` if Match3D Reborn isn't in Lutris yet, otherwise `check` |
-| `install` | sets everything up (see above) |
+| `install` | sets everything up |
 | `check` | checks the setup and whether the current game build still matches the patch. Changes nothing |
-| `update` | downloads the newest patch and applies it to every Match3D Reborn entry in Lutris, then checks. Asks before it moves an entry to another Wine version (see below) |
+| `update` | downloads the newest patch and applies it to every Match3D Reborn entry in Lutris, then checks. Asks before it moves an entry to another Wine version |
 | `uninstall` | removes what the patcher added, asking about each part. Never touches the game files |
 | `report` | collects the check output and logs into `~/m3dr-report-<time>.tar.gz` for a bug report |
 | `help` | shows the help |
@@ -124,11 +242,18 @@ newer one replaces the file and starts again with the same command; if the file 
 replaced, the new one is saved in `~/.local/share/m3dr-linux-patcher` and runs from there. A
 newer copy, such as a test build, is never replaced by an older release, and a git checkout isn't
 touched (it says to `git pull`). `--offline` skips the check; `M3DR_NO_SELF_UPDATE=1` turns it off.
+*Not released yet: this comes with patcher 1.2.0. Patcher 1.1.0 updates itself only when the
+newest patch brings a newer patcher, and asks first.*
 
-> **Not released yet:** this comes with patcher 1.2.0. Patcher 1.1.0 updates itself only when the
-> newest patch brings a newer patcher, and asks first.
+**Smaller textures.** `REBORN_TEXTURE_LIMIT=1` (half size), `2` (quarter) or `3` (an eighth) in
+the Lutris entry's environment variables (Configure > System options) makes Unity load the
+game's textures smaller. It shrinks rooms' textures, not avatars'. The Mac sets `1` by itself on
+Macs with 8 GB. *Not released yet (patch 1.2.0).*
 
-## Coming from patch 1.0 (Wine 8.3)
+</details>
+
+<details>
+<summary><b>Coming from patch 1.0 (Wine 8.3)</b></summary>
 
 Patch 1.0 ran the game on Wine 8.3, the last Wine where it starts without help. From 1.1 on the
 patch uses Wine 11.23 with a patched `ntdll.dll` instead. Run `./m3dr-patcher update`. For an
@@ -145,46 +270,20 @@ Patch 1.0 also had a bug: it registered `rebornmf.dll` for 32-bit programs only,
 game never loaded it in a prefix the patcher set up (no TV video, no WASD fixes). `check` shows
 this as a ✗. Any of the three choices fixes it.
 
-## After a game update
+</details>
 
-The launcher updates the game by itself. Most updates don't touch the code the patch changes, but
-some do. After an update, run:
-
-```bash
-./m3dr-patcher check
-```
-
-- **"tested with this patch"**: the game build is one the patch was tested with.
-- **"is not one the patch was tested with, but the code it patches is unchanged"**: a new game
-  build, but everything the patch needs is still where it was, so it should keep working.
-- **A ✗ under "Checking the game build against the patches"**: the update moved code the patch
-  changes. That fix switches itself off; the rest of the game keeps working. Run
-  `./m3dr-patcher update` when a new release is out, or open an issue (see below).
-- **"Last game session"** shows what the patch actually did the last time you played: the TV
-  backend switch, the picture bridge, seeking, WASD in rooms you host, and how many TV links
-  played.
+<details>
+<summary><b>Log files and more problems</b></summary>
 
 `check` only reads files. Run it while the game is closed if you want the "last game session"
 part to include your latest session.
 
-## Problems
-
-1. Run `./m3dr-patcher check` and read the ✗ lines. Most of them say what to do.
-2. If that doesn't help, run `./m3dr-patcher report` and
-   [open an issue](https://github.com/kinragiez/m3dr-unix-patcher/issues) with the report
-   attached. **Look through the report first.** It can contain your Reborn user name, room names
-   and folder names.
-
-Logs, if you want to look yourself:
-
 | Log | Where |
 | --- | --- |
-| Patch DLL (TV, WASD) | `<prefix>/drive_c/users/<you>/AppData/Local/Temp/rebornmf.log` (Wine 8.3: `<prefix>/drive_c/users/<you>/Temp/rebornmf.log`) |
+| Patch DLL (TV, WASD, textures) | `<prefix>/drive_c/users/<you>/AppData/Local/Temp/rebornmf.log` (Wine 8.3: `<prefix>/drive_c/users/<you>/Temp/rebornmf.log`) |
 | TV download helper | `~/.cache/match3d-reborn-tv/helper.log` |
 | Launcher | `<game folder>/.local/launcher/launcher.log` |
 | Lutris | start Lutris from a terminal with `lutris -d` |
-
-Common ones:
 
 - **The game freezes before its window appears**: the Lutris entry doesn't use
   `wine-11.23-amd64-m3dr`, its `ntdll.dll` was replaced (for example by reinstalling the runner),
@@ -196,59 +295,16 @@ Common ones:
 - **The launcher closes with error 0xe0434352**: the DLL `mscoree` is disabled in the entry's
   Wine options (DLL overrides). The launcher needs it; remove that override.
 - **TVs show the link but stay black**: `ffmpeg` or the GStreamer plugins are missing (`check`
-  lists them), or the video is a live stream, which isn't supported. A TV starts once the whole
-  video is downloaded: usually after a few seconds, up to a minute for a long video.
-- **"Match3D Reborn is running"** during `update` or `uninstall`: close the game and its launcher
-  first. Replacing the DLLs while the game runs could crash it.
+  lists them), or the video is a live stream, which isn't supported.
+- **"Match3D Reborn is running"** during `update` or `uninstall`: replacing the DLLs while the
+  game runs could crash it, so the patcher waits.
 
-## Uninstall
+</details>
 
-```bash
-./m3dr-patcher uninstall
-```
+<details>
+<summary><b>Other ways to play on a Mac</b></summary>
 
-It asks about each part: the patch in the Wine prefix, the whole prefix, the Lutris entry, the
-patcher's Wine (`wine-11.23-amd64-m3dr`, and `wine-8.3-amd64` if patch 1.0 installed it; other
-games may use them) and the patcher's own downloads. The game folder is never touched;
-delete it yourself if you want.
-
-## macOS
-
-**Test version.** On its first Mac test (Apple Silicon) the game ran, but rooms were darker than
-on Linux and it stuttered. `macos/m3dr-patcher-macos` sets up the game on Intel
-and Apple Silicon Macs (macOS 10.15 or newer; Apple Silicon runs it through Rosetta 2). It uses
-the same patch as Linux, Gcenx's WineHQ build of Wine 11.23 for macOS with the patched
-`ntdll.dll` and `mmdevapi.dll` (the second moves the game's sound to headphones connected while it
-runs), and DXVK-macOS 1.10.3 for Direct3D 11. There's no Lutris on the Mac: the patcher makes
-its own Wine prefix and two apps in `~/Applications`: **Match3D Reborn** starts the game, and
-**Match3D Reborn Setup** checks, updates, reports on or removes the setup, all without Terminal.
-
-Open Terminal (Applications > Utilities), paste this line and press Enter:
-
-```bash
-curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
-```
-
-> **Not released yet:** the windows, the Setup app and the self-update come with Mac patcher
-> 1.2.0. Until that release, this line gets 1.1.0, which asks its questions in Terminal (Enter
-> takes the suggested answer) and installs ffmpeg only through Homebrew.
-
-That's the only thing you type. Everything after it happens in Mac windows:
-
-1. A window lists what the setup adds to your Mac (Rosetta 2, a private Python and ffmpeg if
-   the Mac has none, Wine, DXVK, the patch, the game's Windows folder, the apps), what's there
-   already, and the disk space it needs (about 21 GB with the game). Click **Set up**.
-2. Click **Open the website**, then **Download for Windows**. A window waits and closes by itself
-   once the download is complete.
-3. Wait for the rest (5 to 15 minutes); windows say what's happening. Only installing Rosetta 2
-   on Apple Silicon asks for your password.
-4. Click **Start the game** in the last window.
-
-It has the same commands as the Linux patcher, plus `run` (start the game) and `renderer`
-(switch between DXVK and Wine's own Direct3D). The TV picture probably won't show yet:
-DXVK-macOS lacks a feature the picture bridge needs. [macos/README.md](macos/README.md) is the
-Mac guide (what your Mac needs, the install step by step, testing), and [docs/macos.md](docs/macos.md) explains the Mac setup, what's known not to
-work, and the other options:
+[docs/macos.md](docs/macos.md) explains the Mac setup and compares the other options:
 
 - **Intel Mac:** Boot Camp with Windows 10 is the safest, then a Windows VM (Parallels Desktop 26
   or VMware Fusion).
@@ -257,7 +313,10 @@ work, and the other options:
 - **Other Wine-based options** (CrossOver, Whisky, Game Porting Toolkit, Sikarugir) freeze at
   startup as shipped: their Wine lacks the `ntdll.dll` change (`src/ntdll/`).
 
-## Using Claude Code with this project
+</details>
+
+<details>
+<summary><b>Using Claude Code with this project</b></summary>
 
 [Claude Code](https://claude.com/claude-code) is Anthropic's coding assistant for the terminal. It
 can read this repository, run the patcher's checks, read the logs and explain what went wrong. It
@@ -295,24 +354,27 @@ Claude Code asks before it runs commands or changes files. Example requests:
 Logs and reports can contain your Reborn user name and local folder names. Claude Code reads them
 on your computer, but check what you paste into issues or share elsewhere.
 
-## Building the patch
+</details>
+
+<details>
+<summary><b>Building the patch</b></summary>
 
 You need the MinGW-w64 cross compiler, version 12 or newer (`gcc-mingw-w64-x86-64` on
 Debian/Ubuntu, `mingw64-gcc` on Fedora, `mingw-w64-gcc` on Arch), Python 3, and for `ntdll.dll`
-and `mmdevapi.dll` also `gcc`, `make`, `bison`, `flex`, `patch` and `curl`. Ubuntu 24.04's MinGW-w64 11 is too old:
-it lacks `mfmediaengine.h`.
+and `mmdevapi.dll` also `gcc`, `make`, `bison`, `flex`, `patch` and `curl`. Ubuntu 24.04's
+MinGW-w64 11 is too old: it lacks `mfmediaengine.h`.
 
 ```bash
 sh tools/build.sh
 ```
 
 This downloads the Wine 11.23 source (about 47 MB, checksum-pinned in `manifest.json`) into
-`cache/`, applies `src/ntdll/skip-tls-callbacks.diff` and `src/mmdevapi/follow-default-device.diff`
-and builds only the 64-bit `ntdll.dll` and `mmdevapi.dll` from it. `WINE_SOURCE=FILE` uses a source tarball you already have. It also builds `rebornmf.dll` and
-`ncrypt.dll` (with no build timestamps, so the same sources and compiler give the same bytes) and
-writes `dist/`: `m3dr-linux-patch.tar.gz`, its `.sha256`, `m3dr-patcher` and
-`m3dr-patcher-macos`, the files of a release. To
-test a local build without publishing it:
+`cache/`, applies the diffs in `src/ntdll/` and `src/mmdevapi/` and builds only the 64-bit
+`ntdll.dll` and `mmdevapi.dll` from it. `WINE_SOURCE=FILE` uses a source tarball you already
+have. It also builds `rebornmf.dll` and `ncrypt.dll` (with no build timestamps, so the same
+sources and compiler give the same bytes) and writes `dist/`: `m3dr-linux-patch.tar.gz`, its
+`.sha256`, `m3dr-patcher` and `m3dr-patcher-macos`, the files of a release. To test a local build
+without publishing it:
 
 ```bash
 ./m3dr-patcher check --patch-dir build/m3dr-linux-patch
@@ -321,7 +383,10 @@ test a local build without publishing it:
 Releases are built by GitHub Actions when a `v*` tag is pushed (see
 `.github/workflows/build.yml`). The tag must match `PATCHER_VERSION` in `m3dr-patcher`.
 
-## Repository layout
+</details>
+
+<details>
+<summary><b>Repository layout</b></summary>
 
 | Path | What |
 | --- | --- |
@@ -329,21 +394,22 @@ Releases are built by GitHub Actions when a `v*` tag is pushed (see
 | `tools/m3dr_tool.py` | its helper: Lutris database and config, game-file checks, registry file, log summary (Python standard library only) |
 | `tools/build.sh` | builds the DLLs and the patch archive |
 | `manifest.json` | Wine, Wine source and DXVK downloads with checksums, and the game builds the patch was tested with |
-| `src/rebornmf/` | `rebornmf.dll`: TV backend switch, http/HLS, picture bridge, seeking, WASD fixes. `tests/` has small Windows test programs |
-| `src/ntdll/` | the change to Wine 11.23's `ntdll` that skips `GameAssembly.dll`'s TLS callbacks (LGPL-2.1-or-later, see `COPYING.LIB`) |
+| `src/rebornmf/` | `rebornmf.dll`: TV backend switch, http/HLS, picture bridge, seeking, WASD fixes, texture size. `tests/` has small Windows test programs |
+| `src/ntdll/` | the changes to Wine 11.23's `ntdll`: skip `GameAssembly.dll`'s TLS callbacks, map big DLLs from page-aligned copies (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `src/mmdevapi/` | the change to Wine 11.23's `mmdevapi` that follows the default sound output when it changes, for the Mac (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `src/ncrypt/` | `ncrypt.dll`: Wine 11.23's ncrypt as a native DLL, only for entries still on Wine 8.3 (LGPL-2.1-or-later, see `COPYING.LIB`) |
 | `tv/reborn_tv_helper.py` | the TV download helper (ffmpeg remux to MP4) |
 | `macos/` | `m3dr-patcher-macos`, the Mac patcher (test version), and its guide |
 | `docs/` | how it works, and the Mac setup and other Mac options |
 
+</details>
+
 ## License
 
 `src/ncrypt/main.c` and `src/ncrypt/ncrypt.spec` come from Wine and are under the GNU LGPL 2.1 or
 later ([src/ncrypt/COPYING.LIB](src/ncrypt/COPYING.LIB)). So are the patched `ntdll.dll` and
 `mmdevapi.dll`: they're built from the Wine 11.23 source with the changes in
-[src/ntdll/skip-tls-callbacks.diff](src/ntdll/skip-tls-callbacks.diff)
-([src/ntdll/COPYING.LIB](src/ntdll/COPYING.LIB)) and
+[src/ntdll/](src/ntdll/) ([src/ntdll/COPYING.LIB](src/ntdll/COPYING.LIB)) and
 [src/mmdevapi/follow-default-device.diff](src/mmdevapi/follow-default-device.diff)
 ([src/mmdevapi/COPYING.LIB](src/mmdevapi/COPYING.LIB)). The rest of the repository doesn't have a
 license yet.

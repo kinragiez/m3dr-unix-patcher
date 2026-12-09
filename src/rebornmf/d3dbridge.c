@@ -17,6 +17,8 @@
  * Only standard D3D11/DXGI calls are used. The hooks replace six entries in the
  * vtables of d3d11.dll's device, DXGI resource and keyed mutex classes. They
  * pass every call through unchanged unless real sharing failed first.
+ * DXVK-macOS has no keyed mutex at all; there the texture's QueryInterface is
+ * hooked instead and hands out the bridge's own (see own_keyed_mutex_for).
  *
  * It also hooks Wine's media engine: to skip re-copying unchanged frames, to
  * add seeking (a stub in Wine 8.3; Reborn seeks every TV to the room's shared
@@ -381,16 +383,34 @@ static HRESULT STDMETHODCALLTYPE hook_CreateSharedHandle(IDXGIResource1 *res, co
     return hr;
 }
 
+/* Keyed-mutex calls on a bridged texture are the frame signals: the consumer
+   acquiring it shows the newest frame, the producer releasing it captures one.
+   They return FALSE for textures that aren't bridged. */
+static BOOL bridge_acquire(ID3D11Texture2D *tex)
+{
+    struct bridge *b;
+
+    if (!bridge_count) return FALSE;
+    if ((b = find_dst(tex))) { upload(b, tex); return TRUE; }
+    return find_src(tex) != NULL;
+}
+
+static BOOL bridge_release(ID3D11Texture2D *tex)
+{
+    struct bridge *b;
+
+    if (!bridge_count) return FALSE;
+    if ((b = find_src(tex))) { capture(b, tex); return TRUE; }
+    return find_dst(tex) != NULL;
+}
+
 static HRESULT STDMETHODCALLTYPE hook_AcquireSync(IDXGIKeyedMutex *km, UINT64 key, DWORD ms)
 {
     ID3D11Texture2D *tex;
-    struct bridge *b;
 
     if (bridge_count && SUCCEEDED(IDXGIKeyedMutex_QueryInterface(km, &IID_ID3D11Texture2D, (void **)&tex)))
     {
-        BOOL mine = FALSE;
-        if ((b = find_dst(tex))) { upload(b, tex); mine = TRUE; }
-        else if (find_src(tex)) mine = TRUE;
+        BOOL mine = bridge_acquire(tex);
         ID3D11Texture2D_Release(tex);
         if (mine) return S_OK;
     }
@@ -400,17 +420,162 @@ static HRESULT STDMETHODCALLTYPE hook_AcquireSync(IDXGIKeyedMutex *km, UINT64 ke
 static HRESULT STDMETHODCALLTYPE hook_ReleaseSync(IDXGIKeyedMutex *km, UINT64 key)
 {
     ID3D11Texture2D *tex;
-    struct bridge *b;
 
     if (bridge_count && SUCCEEDED(IDXGIKeyedMutex_QueryInterface(km, &IID_ID3D11Texture2D, (void **)&tex)))
     {
-        BOOL mine = FALSE;
-        if ((b = find_src(tex))) { capture(b, tex); mine = TRUE; }
-        else if (find_dst(tex)) mine = TRUE;
+        BOOL mine = bridge_release(tex);
         ID3D11Texture2D_Release(tex);
         if (mine) return S_OK;
     }
     return orig_ReleaseSync(km, key);
+}
+
+/* ---------- a keyed mutex where d3d11.dll has none (DXVK-macOS) ----------
+
+   DXVK-macOS 1.10.3 doesn't implement IDXGIKeyedMutex, and AVPro gets no
+   picture without one. The texture's QueryInterface is hooked: when d3d11.dll
+   has no keyed mutex for a texture created with SHARED_KEYEDMUTEX (or one the
+   bridge made), it gets this object. Its AcquireSync and ReleaseSync only
+   signal the bridge, as the hooks above do with a real keyed mutex. It is a
+   tear-off: AddRef and Release go to the texture, and the texture's private
+   data holds it until the texture is destroyed. */
+
+/* {3f8a6c21-9d4e-4b57-a0c3-6e1d2b9f7a48}: private data key that holds it */
+static const GUID GUID_RebornKeyedMutex =
+    { 0x3f8a6c21, 0x9d4e, 0x4b57, { 0xa0, 0xc3, 0x6e, 0x1d, 0x2b, 0x9f, 0x7a, 0x48 } };
+
+struct own_km
+{
+    IDXGIKeyedMutex iface;  /* shares the texture's reference count */
+    IUnknown holder;        /* held by the texture's private data */
+    LONG holder_ref;
+    ID3D11Texture2D *tex;   /* weak: this object dies with the texture */
+};
+
+static BOOL own_keyed_mutex;  /* d3d11.dll has no IDXGIKeyedMutex; the bridge supplies one */
+static struct own_km *own_kms[MAX_BRIDGES];  /* under table_cs */
+static HRESULT (STDMETHODCALLTYPE *orig_TexQueryInterface)(ID3D11Texture2D *, REFIID, void **);
+
+static struct own_km *okm_impl(IDXGIKeyedMutex *iface) { return CONTAINING_RECORD(iface, struct own_km, iface); }
+
+static HRESULT STDMETHODCALLTYPE okm_QueryInterface(IDXGIKeyedMutex *iface, REFIID riid, void **out)
+{
+    struct own_km *k = okm_impl(iface);
+
+    if (!IsEqualIID(riid, &IID_IDXGIKeyedMutex)) return orig_TexQueryInterface(k->tex, riid, out);
+    ID3D11Texture2D_AddRef(k->tex);
+    *out = iface;
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE okm_AddRef(IDXGIKeyedMutex *iface) { return ID3D11Texture2D_AddRef(okm_impl(iface)->tex); }
+static ULONG STDMETHODCALLTYPE okm_Release(IDXGIKeyedMutex *iface) { return ID3D11Texture2D_Release(okm_impl(iface)->tex); }
+
+/* IDXGIObject and IDXGIDeviceSubObject: answered by the texture's IDXGIResource. */
+static IDXGIResource *okm_resource(IDXGIKeyedMutex *iface)
+{
+    IDXGIResource *r;
+    return SUCCEEDED(orig_TexQueryInterface(okm_impl(iface)->tex, &IID_IDXGIResource, (void **)&r)) ? r : NULL;
+}
+#define OKM_FORWARD(call) do { IDXGIResource *r = okm_resource(iface); HRESULT hr = E_NOINTERFACE; \
+        if (r) { hr = call; IDXGIResource_Release(r); } return hr; } while (0)
+static HRESULT STDMETHODCALLTYPE okm_SetPrivateData(IDXGIKeyedMutex *iface, REFGUID g, UINT size, const void *data)
+{ OKM_FORWARD(IDXGIResource_SetPrivateData(r, g, size, data)); }
+static HRESULT STDMETHODCALLTYPE okm_SetPrivateDataInterface(IDXGIKeyedMutex *iface, REFGUID g, const IUnknown *unk)
+{ OKM_FORWARD(IDXGIResource_SetPrivateDataInterface(r, g, unk)); }
+static HRESULT STDMETHODCALLTYPE okm_GetPrivateData(IDXGIKeyedMutex *iface, REFGUID g, UINT *size, void *data)
+{ OKM_FORWARD(IDXGIResource_GetPrivateData(r, g, size, data)); }
+static HRESULT STDMETHODCALLTYPE okm_GetParent(IDXGIKeyedMutex *iface, REFIID riid, void **parent)
+{ OKM_FORWARD(IDXGIResource_GetParent(r, riid, parent)); }
+static HRESULT STDMETHODCALLTYPE okm_GetDevice(IDXGIKeyedMutex *iface, REFIID riid, void **device)
+{ OKM_FORWARD(IDXGIResource_GetDevice(r, riid, device)); }
+
+static HRESULT STDMETHODCALLTYPE okm_AcquireSync(IDXGIKeyedMutex *iface, UINT64 key, DWORD ms)
+{
+    bridge_acquire(okm_impl(iface)->tex);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE okm_ReleaseSync(IDXGIKeyedMutex *iface, UINT64 key)
+{
+    bridge_release(okm_impl(iface)->tex);
+    return S_OK;
+}
+
+static const IDXGIKeyedMutexVtbl own_km_vtbl =
+{
+    okm_QueryInterface, okm_AddRef, okm_Release, okm_SetPrivateData, okm_SetPrivateDataInterface,
+    okm_GetPrivateData, okm_GetParent, okm_GetDevice, okm_AcquireSync, okm_ReleaseSync,
+};
+
+static HRESULT STDMETHODCALLTYPE okh_QueryInterface(IUnknown *iface, REFIID riid, void **out)
+{
+    if (IsEqualIID(riid, &IID_IUnknown)) { *out = iface; IUnknown_AddRef(iface); return S_OK; }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE okh_AddRef(IUnknown *iface)
+{
+    return InterlockedIncrement(&CONTAINING_RECORD(iface, struct own_km, holder)->holder_ref);
+}
+static ULONG STDMETHODCALLTYPE okh_Release(IUnknown *iface)
+{
+    struct own_km *k = CONTAINING_RECORD(iface, struct own_km, holder);
+    ULONG ref = InterlockedDecrement(&k->holder_ref);
+
+    if (ref) return ref;
+    EnterCriticalSection(&table_cs);
+    for (int i = 0; i < MAX_BRIDGES; i++) if (own_kms[i] == k) own_kms[i] = NULL;
+    LeaveCriticalSection(&table_cs);
+    free(k);
+    return 0;
+}
+static const IUnknownVtbl own_km_holder_vtbl = { okh_QueryInterface, okh_AddRef, okh_Release };
+
+/* Returns the texture's stand-in keyed mutex, made on first use. */
+static HRESULT own_keyed_mutex_for(ID3D11Texture2D *tex, void **out)
+{
+    struct own_km *k = NULL;
+    int i, free_slot = -1;
+    HRESULT hr = S_OK;
+
+    EnterCriticalSection(&table_cs);
+    for (i = 0; i < MAX_BRIDGES && !k; i++)
+    {
+        if (own_kms[i] && own_kms[i]->tex == tex) k = own_kms[i];
+        else if (!own_kms[i] && free_slot < 0) free_slot = i;
+    }
+    if (!k)
+    {
+        if (free_slot < 0 || !(k = calloc(1, sizeof(*k)))) hr = E_OUTOFMEMORY;
+        else
+        {
+            k->iface.lpVtbl = (IDXGIKeyedMutexVtbl *)&own_km_vtbl;
+            k->holder.lpVtbl = (IUnknownVtbl *)&own_km_holder_vtbl;
+            k->tex = tex;  /* holder_ref 0: the texture's AddRef makes it 1 */
+            if (FAILED(hr = ID3D11Texture2D_SetPrivateDataInterface(tex, &GUID_RebornKeyedMutex, &k->holder)))
+            {
+                log_msg("d3d bridge: could not attach a keyed mutex to a texture (hr %08lx)", hr);
+                free(k);
+                k = NULL;
+            }
+            else own_kms[free_slot] = k;
+        }
+    }
+    LeaveCriticalSection(&table_cs);
+    if (!k) { *out = NULL; return FAILED(hr) ? hr : E_NOINTERFACE; }
+    ID3D11Texture2D_AddRef(tex);
+    *out = &k->iface;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE hook_TexQueryInterface(ID3D11Texture2D *tex, REFIID riid, void **out)
+{
+    HRESULT hr = orig_TexQueryInterface(tex, riid, out);
+    D3D11_TEXTURE2D_DESC desc;
+
+    if (SUCCEEDED(hr) || !out || !IsEqualIID(riid, &IID_IDXGIKeyedMutex)) return hr;
+    ID3D11Texture2D_GetDesc(tex, &desc);
+    if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) && !find_src(tex) && !find_dst(tex)) return hr;
+    return own_keyed_mutex_for(tex, out);
 }
 
 /* ---------- media engine hooks ---------- */
@@ -1023,15 +1188,29 @@ BOOL WINAPI RebornBridgeInstall(void)
         log_msg("d3d bridge: test texture failed (hr %08lx)", hr);
         goto done;
     }
-    if (FAILED(ID3D11Texture2D_QueryInterface(tex, &IID_IDXGIResource1, (void **)&res)) ||
-        FAILED(ID3D11Texture2D_QueryInterface(tex, &IID_IDXGIKeyedMutex, (void **)&km)))
+    if (FAILED(ID3D11Texture2D_QueryInterface(tex, &IID_IDXGIResource1, (void **)&res)))
     {
-        log_msg("d3d bridge: texture lacks IDXGIResource1/IDXGIKeyedMutex, not installed");
+        log_msg("d3d bridge: texture lacks IDXGIResource1, not installed");
         goto done;
+    }
+    if (FAILED(ID3D11Texture2D_QueryInterface(tex, &IID_IDXGIKeyedMutex, (void **)&km)))
+    {
+        /* DXVK-macOS: no keyed mutexes, and no shared textures either. */
+        km = NULL;
+        if (!(orig_TexQueryInterface = patch_slot(tex, offsetof(ID3D11Texture2DVtbl, QueryInterface),
+                                                  hook_TexQueryInterface)))
+        {
+            log_msg("d3d bridge: texture lacks IDXGIKeyedMutex, not installed");
+            goto done;
+        }
+        own_keyed_mutex = bridge_all = TRUE;
+        log_msg("d3d bridge: textures have no keyed mutex here (DXVK-macOS); the bridge supplies one "
+                "and bridging all of them");
     }
     /* Can a real shared texture be opened again? With DXVK 2.x on upstream
        Wine the handle is created, but opening it fails and AVPro then uses a
        NULL texture. Test before hooking, with the original methods. */
+    if (!own_keyed_mutex)
     {
         ID3D11Device1 *dev1 = NULL;
         ID3D11Texture2D *opened = NULL;
@@ -1056,10 +1235,13 @@ BOOL WINAPI RebornBridgeInstall(void)
     orig_OpenSharedResource1 = patch_slot(dev, offsetof(ID3D11Device1Vtbl, OpenSharedResource1), hook_OpenSharedResource1);
     orig_GetSharedHandle = patch_slot(res, offsetof(IDXGIResource1Vtbl, GetSharedHandle), hook_GetSharedHandle);
     orig_CreateSharedHandle = patch_slot(res, offsetof(IDXGIResource1Vtbl, CreateSharedHandle), hook_CreateSharedHandle);
-    orig_AcquireSync = patch_slot(km, offsetof(IDXGIKeyedMutexVtbl, AcquireSync), hook_AcquireSync);
-    orig_ReleaseSync = patch_slot(km, offsetof(IDXGIKeyedMutexVtbl, ReleaseSync), hook_ReleaseSync);
+    if (km)
+    {
+        orig_AcquireSync = patch_slot(km, offsetof(IDXGIKeyedMutexVtbl, AcquireSync), hook_AcquireSync);
+        orig_ReleaseSync = patch_slot(km, offsetof(IDXGIKeyedMutexVtbl, ReleaseSync), hook_ReleaseSync);
+    }
     ok = orig_OpenSharedResource && orig_OpenSharedResource1 && orig_GetSharedHandle &&
-         orig_CreateSharedHandle && orig_AcquireSync && orig_ReleaseSync;
+         orig_CreateSharedHandle && (own_keyed_mutex || (orig_AcquireSync && orig_ReleaseSync));
     log_msg("d3d bridge: %s", ok ? "installed" : "partly installed (some hooks failed)");
 done:
     if (km) IDXGIKeyedMutex_Release(km);

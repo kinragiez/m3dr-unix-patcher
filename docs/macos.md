@@ -25,7 +25,7 @@ Mac)*.
 
 | Route | Intel Mac | Apple Silicon | Expected result |
 |---|---|---|---|
-| **Mac patcher** (Wine 11.23, patched `ntdll.dll` and `mmdevapi.dll`, DXVK-macOS) | yes | yes (Rosetta 2) | Runs *(tested on Apple Silicon)*. Lighting darker than on Linux, stutters, TV picture probably missing (see [Known limits](#known-limits)) |
+| **Mac patcher** (Wine 11.23, patched `ntdll.dll` and `mmdevapi.dll`, DXVK-macOS) | yes | yes (Rosetta 2) | Runs *(tested on Apple Silicon)*. Lighting darker than on Linux, stutters; up to patch 1.1.0 no TV picture (see [Known limits](#known-limits)) |
 | Boot Camp + Windows 10/11 | yes | no | Works. One 3DXChat user report; the safest option on Intel |
 | Parallels Desktop (Windows VM) | PD 26 only | PD 27, Windows 11 ARM | Expected to work. DX 11.1 virtual GPU. Untested |
 | VMware Fusion (Windows VM) | yes | yes, Windows 11 ARM | Expected to work. DX11. Untested |
@@ -98,7 +98,10 @@ on the Mac aren't either *(expected)*.
    `d3d11.dll` and `d3d10core.dll` into it, imports the same registry settings as on Linux
    (`m3dr_tool.py reg-file`, 64-bit view) and maps a drive letter to the game's folder.
 8. Writes a launcher script, the app **Match3D Reborn** and the app **Match3D Reborn Setup**, and
-   runs the same checks as `m3dr-patcher check`. The Setup app runs the patcher in windows: check
+   runs the same checks as `m3dr-patcher check`. The game app is a shell script that becomes the
+   launcher (`exec`), so it runs as long as the game's launcher does. Up to 1.1.0 it started the
+   launcher in the background and quit, and the game never opened from it *(seen on a Mac)*,
+   most likely because macOS ends what an app leaves running when it quits. The Setup app runs the patcher in windows: check
    (it also asks GitHub whether there's a newer patch), start, report, remove. Like every run of
    the patcher, it first updates the patcher itself to the newest release.
 
@@ -123,6 +126,7 @@ processes.
 | DXVK settings (rewritten on install and update) | `~/Library/Application Support/m3dr-unix-patcher/dxvk-macos.conf` |
 | Your own settings for the game | `~/Library/Application Support/m3dr-unix-patcher/extra-env`, one `NAME=value` per line; they override the launcher's |
 | Wine prefix | `~/Games/match3d-reborn-prefix/` by default |
+| Page-aligned copies of the game's big DLLs (about 850 MB) | `<prefix>/drive_c/ProgramData/m3dr-dll-cache/`, made at the game's first start |
 | Apps | `~/Applications/Match3D Reborn.app` and `~/Applications/Match3D Reborn Setup.app` |
 | Patch DLL log | `<prefix>/drive_c/users/<you>/AppData/Local/Temp/rebornmf.log` |
 | TV download helper log and cache | `~/.cache/match3d-reborn-tv/` |
@@ -133,7 +137,14 @@ The launcher runs Wine on `Match3D Reborn.exe` with:
 
 - `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`: the patched `ntdll.dll` skips that DLL's TLS
   callbacks. Without it the game freezes as on stock Wine.
+- `WINE_ALIGNED_DLL_CACHE=C:/ProgramData/m3dr-dll-cache`: the patched `ntdll.dll` maps the game's
+  big DLLs from page-aligned copies in that folder of the prefix, instead of reading each one into
+  memory (see [how it works](how-it-works.md#6-wine-holds-a-private-copy-of-every-big-dll)). Patch
+  1.2.0, not released yet. `WINE_ALIGNED_DLL_CACHE=` in `extra-env` turns it off.
 - `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` and `DOTNET_EnableWriteXorExecute=0`, as on Linux.
+- `REBORN_TEXTURE_LIMIT=1` on Macs with 8 GB or less (`sysctl hw.memsize`): textures at half size
+  (see [how it works](how-it-works.md#7-textures-take-more-memory-than-a-small-mac-has)). Patch
+  1.2.0, not released yet.
 - `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` pointing at the MoltenVK that comes with Wine, and
   `MVK_CONFIG_RESUME_LOST_DEVICE=1`.
 - For DXVK: `DXVK_ASYNC=0`, `DXVK_CONFIG_FILE` pointing at `dxvk-macos.conf`, and MoltenVK
@@ -156,11 +167,15 @@ the DLL)*.
 
 ### Known limits
 
-- **The TV picture probably won't show** with DXVK-macOS. AVPro Video shares each frame through a
-  texture locked with `IDXGIKeyedMutex`, and `rebornmf.dll`'s picture bridge hooks that lock.
-  DXVK-macOS 1.10.3 doesn't implement `IDXGIKeyedMutex` (its `d3d11.dll` doesn't contain the
-  interface's ID) *(verified)*, so the bridge doesn't install. The sound and the TV download helper
-  aren't affected. A fix would be for the bridge to supply the keyed mutex itself.
+- **TV picture.** AVPro Video shares each frame through a texture locked with `IDXGIKeyedMutex`,
+  and `rebornmf.dll`'s picture bridge uses that lock's calls as its signal. DXVK-macOS 1.10.3
+  doesn't implement `IDXGIKeyedMutex` (its `d3d11.dll` doesn't contain the interface's ID)
+  *(verified)*, so up to patch 1.1.0 the bridge didn't install, and TVs played sound without a
+  picture *(seen on a Mac)*. Patch 1.2.0 (not released yet) supplies the lock: where `d3d11.dll`
+  has none, the bridge hooks the texture's `QueryInterface` and hands out its own keyed mutex,
+  whose calls only signal the bridge, and bridges every shared texture. Tested on Linux with
+  DXVK-macOS's `d3d11.dll` and a program that shares video frames the way AVPro does. On a Mac
+  the login video moves and TVs show their picture *(tested on a Mac)*.
 - **DXMT** (Direct3D 11 straight on Metal) **doesn't work with this Wine build.** Its
   `winemetal.so` looks up `macdrv_functions`, `macdrv_view_create_metal_view` and other
   `winemac.so` functions with `dlsym`, and Gcenx's `winemac.so` exports only
@@ -168,10 +183,18 @@ the DLL)*.
   engines may export them, but their Wine versions need their own `ntdll.dll` build.
 - **Lighting is darker than on Linux**, and the game **stutters** on the test Mac (A18 Pro).
   See [Lighting](#lighting).
+- **Memory**: on the 8 GB test Mac the game process uses 7 to 9 GB, and in a room with 16
+  avatars macOS kept 4.8 GB of it compressed or swapped out, so the game waits for memory
+  *(seen on a Mac)*. Most of that is the game's own data. Wine used to add about 1 GB of private
+  copies of the game's big DLLs; patch 1.2.0 (not released yet) maps them from page-aligned
+  copies on disk instead. The launcher shrank from 1021 to 653 MB and the game's DLLs stay
+  mostly on disk, but the stutter remained *(tested on a Mac)*. Half-size textures (on 8 GB Macs,
+  patch 1.2.0) shrink the room's textures but not the avatars', and didn't stop it either *(tested
+  on a Mac)*. Quitting other apps, browsers above all, frees more.
 - **The first start is slow**: Rosetta translates Wine, and DXVK compiles shaders.
 - **Sound and headphones**: with Wine's own `mmdevapi.dll`, the game's sound stayed on the speakers
   when headphones were plugged in or connected while it ran *(seen on a Mac)*. The patch's
-  `mmdevapi.dll` fixes that; see [Sound output](#sound-output).
+  `mmdevapi.dll` fixes that *(tested on a Mac)*; see [Sound output](#sound-output).
 - **Seeking** needs no hook: Wine 11 seeks TV videos by itself *(verified on Linux)*.
 - **Rosetta 2**: Apple says macOS 27 is the last version with full Rosetta (see below).
 
@@ -218,7 +241,8 @@ updates the device list and the default, and sends `OnDeviceStateChanged` and
 `OnDefaultDeviceChanged`, as Windows does. The game then reopens its sound on the new default. A
 device chosen in winecfg still wins. Tested on Linux with a faked device list: notifications
 arrive for each change, the default is already the new one inside the callback, and a stream opens
-on it *(tested on Linux)*. Not yet tested on a Mac.
+on it *(tested on Linux)*. On the test Mac, the game's sound now moves to wired and wireless
+headphones connected while it runs *(tested on a Mac)*.
 
 ## Other routes
 
@@ -294,7 +318,7 @@ might trip Gatekeeper *(open)*.
 
 | Backend | Intel | Apple Silicon | Notes |
 |---|---|---|---|
-| DXVK-macOS 1.10.3 (Gcenx fork) + MoltenVK | yes | yes | What the Mac patcher uses. Pinned at 1.10.3: DXVK 2.x needs Vulkan features MoltenVK lacks (geometry shaders, transform feedback). No `IDXGIKeyedMutex` (TV picture). Regressions with Wine ≥ 10.7 / MoltenVK 1.3 on some GPUs (bug 58265) |
+| DXVK-macOS 1.10.3 (Gcenx fork) + MoltenVK | yes | yes | What the Mac patcher uses. Pinned at 1.10.3: DXVK 2.x needs Vulkan features MoltenVK lacks (geometry shaders, transform feedback). No `IDXGIKeyedMutex` (the picture bridge supplies its own). Regressions with Wine ≥ 10.7 / MoltenVK 1.3 on some GPUs (bug 58265) |
 | DXMT (Metal) | experimental: AMD 5000/6000, UHD 630, Iris Plus | yes | Needs macOS 14+ and `winemac.so` functions that Gcenx's build doesn't export (see above) |
 | D3DMetal (Apple) | no | yes | Only inside CrossOver, GPTK and Sikarugir, whose Wine freezes |
 | wined3d (OpenGL) | no | no | macOS stops at OpenGL 4.1, below full feature level 11; the game stops with a graphics error *(tested on Apple Silicon)*. The patcher's `renderer wined3d` |
@@ -313,7 +337,7 @@ Parallels 27 have dropped Intel *(verified)*.
 
 | Linux fix | Mac patcher | Windows VM / Boot Camp |
 |---|---|---|
-| Patched `ntdll.dll` (Wine 11.23 + `src/ntdll/`, `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`) | the same file in Gcenx's Wine 11.23 (same exports and system call numbers) | not needed |
+| Patched `ntdll.dll` (Wine 11.23 + `src/ntdll/`, `WINE_SKIP_TLS_CALLBACKS=GameAssembly.dll`, `WINE_ALIGNED_DLL_CACHE`) | the same file in Gcenx's Wine 11.23 (same exports and system call numbers) | not needed |
 | (Linux doesn't use it) | patched `mmdevapi.dll` (Wine 11.23 + `src/mmdevapi/`): sound follows the Mac's output | not needed |
 | `ncrypt.dll` (only for Wine 8.3) | not needed: Wine 11.23 has what it added *(verified on Linux)* | not needed |
 | `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, `DOTNET_EnableWriteXorExecute=0` | set by the launcher | not needed |
@@ -321,7 +345,7 @@ Parallels 27 have dropped Intel *(verified)*.
 | Game folder on a drive letter other than Z: | the same `dosdevices` link | not needed |
 | DXVK 2.6.2 | DXVK-macOS 1.10.3 instead | not needed |
 | `rebornmf.dll` WinRT→MF switch for AVPro, WASD fixes | the same DLL (in-memory patches, Windows code) | not needed |
-| `rebornmf.dll` picture bridge | doesn't install with DXVK-macOS (no keyed mutex) | not needed |
+| `rebornmf.dll` picture bridge | the same, with its own keyed mutex (DXVK-macOS has none); patch 1.2.0, not released yet | not needed |
 | MediaFoundation playback through GStreamer | GStreamer comes with Gcenx's Wine | not needed |
 | ffmpeg/python TV download helper | the same script, with the patcher's private ffmpeg and Python (or the Mac's own) | not needed |
 
@@ -345,7 +369,74 @@ What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx a
    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_EnableWriteXorExecute=0
    WINEDLLOVERRIDES="d3d11,d3d10core=n,b"`, and `VK_ICD_FILENAMES` set to Wine's
    `share/vulkan/icd.d/MoltenVK_icd.json`. Don't disable `mscoree` for the game: the launcher dies
-   with `0xe0434352` without it *(verified on Linux)*.
+   with `0xe0434352` without it *(verified on Linux)*. Add
+   `WINE_ALIGNED_DLL_CACHE=C:/ProgramData/m3dr-dll-cache` for about 1 GB less memory.
+
+## Development notes
+
+Details for working on the Mac patcher (see also [CLAUDE.md](../CLAUDE.md)).
+
+- Windows: the patcher asks through `osascript` (`display dialog`, `choose file`,
+  `choose from list`). Texts go to AppleScript as `argv`, never inside the script, so they need
+  no quoting. Windows that stay open while it works (busy, waiting for the download) are
+  `osascript` processes in the background that the patcher kills. If `osascript` fails (an ssh
+  session), it asks in Terminal instead. Windows are on by default on a Mac, off with `--no-gui`,
+  `--yes` or over ssh.
+- Rosetta 2 installs through `do shell script … with administrator privileges`, so macOS's own
+  password window asks, not `sudo` in Terminal.
+- Self-update (`self_update`, the first thing every run does): it downloads
+  `m3dr-patcher-macos.sha256` from the latest release and compares it with its own file. If they
+  differ, it downloads the script, checks it against that checksum and with `bash -n`, and takes
+  it only if its `PATCHER_VERSION` is higher (a test build isn't replaced by an older release).
+  It replaces its own file by renaming, or, if it can't, saves the new one in
+  `~/Library/Application Support/m3dr-unix-patcher`, then starts it with the same arguments. It
+  doesn't touch a git checkout. `M3DR_SELF_CHECKED` stops the restarted run from checking again.
+- The Setup app (`~/Applications/Match3D Reborn Setup.app`) is a shell script: it runs the saved
+  copy `~/Library/Application Support/m3dr-unix-patcher/m3dr-patcher-macos` with `--gui`, its
+  output going to `logs/setup.log`. That copy updates itself first. Apps the patcher writes on the
+  Mac aren't quarantined, so Gatekeeper doesn't stop them.
+- Wine: `wine-devel-11.23-macos-x64.tar.xz` from Gcenx/macOS_Wine_builds. Only
+  `Wine Devel.app/Contents/Resources/wine` is kept (its libraries are found relative to it). It
+  bundles MoltenVK, the Vulkan loader, GStreamer (with libav, isomp4, applemedia) and Wine Mono, so
+  nothing else needs installing.
+- The patch's `ntdll.dll` (MinGW build of Wine 11.23 plus `src/ntdll/`) matches Gcenx's own
+  `ntdll.dll`: the same 1481 exports and the same system call numbers.
+- The patch's `mmdevapi.dll` (Wine 11.23 plus `src/mmdevapi/`): Wine's macOS audio driver opens
+  each stream on one CoreAudio device and reports no changes, and Wine lists the devices once per
+  process, so the game kept the output it started with. The patched one asks the driver for its
+  devices once a second while a program is registered for device notifications (the game's audio
+  engine is), updates the list and the default, and sends `OnDeviceStateChanged` and
+  `OnDefaultDeviceChanged`. The game then reopens its sound on the new default, as on Windows. A
+  device chosen in winecfg still wins. Works on the test Mac with wired and wireless headphones.
+- DXMT doesn't work with this Wine build: `winemetal.so` looks up `macdrv_functions`,
+  `macdrv_view_create_metal_view` and others with `dlsym`, and this build's `winemac.so` exports
+  only `__wine_unix_call_funcs`. Sikarugir's engines may export them.
+- DXVK-macOS 1.10.3's release notes: d3d9 and dxgi were removed "as they shouldn't be used on
+  macOS", so DXVK's `d3d11.dll` runs with Wine's `dxgi.dll` (`d3d11,d3d10core=n,b`).
+- python3: the patcher's private copy (`$M3DR_HOME/python`, python-build-standalone, pinned as
+  `MAC_PY_*`) comes first, then Homebrew's, python.org's (`/usr/local/bin/python3`) and Apple's
+  (Command Line Tools). Its path goes into the prefix's registry for the TV helper. Apple's
+  installer window didn't open on the test Mac, hence the private copy. python.org's has no CA
+  certificates until its "Install Certificates" step runs, so the TV helper loads macOS's
+  `/etc/ssl/cert.pem` itself for its https playlist checks.
+- ffmpeg: the private copy (`$M3DR_HOME/ffmpeg/ffmpeg`, pinned as `MAC_FF_*`) is Martin Riedl's
+  static build from ffmpeg.martin-riedl.de (signed; arm64 or x86_64; needs macOS 12). The site
+  stops making Intel release builds in January 2027; the pinned 9.1 build is unaffected.
+  The configured one comes first, then the private one, Homebrew's and `PATH`.
+- GStreamer's `applemedia` plugin links the framework's own, older `libMoltenVK.dylib`, so once a
+  video played, two MoltenVK builds were loaded (macOS logs "Class MVKBlockObserver is
+  implemented in both"). The patcher moves `applemedia` and `vulkan` to
+  `lib/gstreamer-1.0-disabled`; libav decodes the videos instead.
+- The prefix's wineserver holds a lock in `/tmp/.wine-UID/server-DEV-INODE/lock`; the patcher
+  checks it to see whether the game is running (there is no `/proc` on macOS).
+- On Wine 11, `rebornmf.log` is in `drive_c/users/USER/AppData/Local/Temp`. `m3dr_tool.py
+  log-summary` still looks in `users/USER/Temp`, so the Mac patcher shows it a copy there.
+- Linux test mode: `M3DR_TEST_LINUX=1 HOME=SCRATCH bash macos/m3dr-patcher-macos install --yes
+  --patch-dir build/m3dr-linux-patch --game-dir GAME --wine-dir LINUX_WINE_11.23` runs everything
+  except the macOS-only parts. `--wine-tarball` with the Mac tarball tests the unpacking (it stops
+  when Wine has to run). `M3DR_GUI=1` turns the windows on; with a stand-in `osascript` first in
+  `PATH` that logs each window and answers it, the whole windowed flow runs on Linux. See
+  CLAUDE.md.
 
 ## Open questions
 
@@ -353,10 +444,8 @@ What the Mac patcher does, for a Wine setup of your own (paths as in the Gcenx a
   The Mac's GPU, MoltenVK, or DXVK-macOS 1.10? Tests on other Macs would tell. (The game itself
   starts and runs with the patched `ntdll.dll` under Rosetta 2 *(tested on a Mac)*.)
 - How does it run on Intel Macs? Untested.
-- Does the game's sound move to headphones connected while it runs, with the patched
-  `mmdevapi.dll`? Tested on Linux only.
-- TV picture on DXVK-macOS: does it show (expected not), and can the picture bridge supply
-  `IDXGIKeyedMutex` itself?
+- The picture bridge copies every video frame through the CPU (the login video is 2560×1440):
+  does that add to the stutter on an 8 GB Mac?
 - Do the patcher's windows and the Setup app work on macOS as intended? They were tested on Linux
   with a stand-in for `osascript` only.
 - Parallels/VMware: do keyed-mutex shared textures (AVPro TV) work on their virtual GPU drivers?

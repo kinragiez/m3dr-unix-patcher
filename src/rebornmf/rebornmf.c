@@ -172,7 +172,7 @@ static HRESULT prepare(const WCHAR *url, WCHAR *path, DWORD path_len)
     conn = WinHttpConnect(session, L"127.0.0.1", HELPER_PORT, 0);
     if (!conn) goto done;
 
-    for (attempt = 0; attempt < 40; attempt++)  /* up to ~10 s for the helper to start */
+    for (attempt = 0; attempt < 120; attempt++)  /* up to ~30 s for the helper to start */
     {
         req = WinHttpOpenRequest(conn, L"GET", query, NULL, WINHTTP_NO_REFERER,
                                  WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
@@ -442,7 +442,7 @@ static int match_site(const BYTE *p, BYTE api)
 #define SITE_LEN 18
 #define MAX_SITES 8
 
-static BOOL readable(const BYTE *start, SIZE_T size)
+BOOL readable(const BYTE *start, SIZE_T size)
 {
     const BYTE *p = start, *end = start + size;
     MEMORY_BASIC_INFORMATION mbi;
@@ -541,6 +541,7 @@ static void maybe_start_patch(void)
     log_msg("tv patch: game process, waiting for Match3D.Native.dll");
     if ((thread = CreateThread(NULL, 0, patch_thread, NULL, 0, NULL))) CloseHandle(thread);
     else log_msg("tv patch: could not start thread (error %lu)", GetLastError());
+    RebornTextureLimitInstall();  /* texlimit.c */
     /* AVPro's frames reach Unity through a shared texture, which DXVK can't
        create on Wine 8.3 (see d3dbridge.c). */
     RebornBridgeInstall();

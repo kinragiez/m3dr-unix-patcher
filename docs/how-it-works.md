@@ -2,8 +2,9 @@
 
 Match3D Reborn is a Windows game: a .NET 10 launcher (`Match3D Reborn.exe`) that updates and
 starts a Unity game whose code lives in `Match3D.Native.dll` (IL2CPP) and `GameAssembly.dll`. On
-Linux it runs under Wine, but out of the box five things go wrong. This page explains each one and
-what the patch does about it.
+Linux it runs under Wine, but out of the box five things go wrong, and Wine holds more of the
+game's DLLs in memory than it needs to. On a Mac with 8 GB the game also needs more memory than
+there is. This page explains each one and what the patch does about it.
 
 ## 1. The game freezes at startup on current Wine and Proton
 
@@ -34,7 +35,7 @@ the stock one. When it skips a DLL, Wine prints
 `wine: not calling TLS callbacks of L"GameAssembly.dll" (WINE_SKIP_TLS_CALLBACKS)` once.
 
 - `tools/build.sh` (and CI) downloads the Wine 11.23 source (checksum pinned in `manifest.json`),
-  applies the diff, configures Wine for x86_64 only and builds just
+  applies the diffs in `src/ntdll/` (this one and the one in section 6), configures Wine for x86_64 only and builds just
   `dlls/ntdll/x86_64-windows/ntdll.dll`, the Windows (PE) half of ntdll. The patch's
   `manifest.json` carries that DLL's SHA-256.
 - The patcher installs Kron4ek's `wine-11.23-amd64` build (checksum pinned) into Lutris under its
@@ -120,7 +121,9 @@ where the game never looked; the patcher removes both.) Nothing in the game fold
   for the answer. That needs `WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT`: `WinHttpSetTimeouts`
   doesn't set it, and Wine 11's winhttp otherwise gives up after 21 seconds (the patch before
   this fix did, so long videos failed the first time). The DLL starts the helper itself
-  with the command stored in `HKCU\Software\Match3DRebornTV\HelperCommand`. Files are cached in
+  with the command stored in `HKCU\Software\Match3DRebornTV\HelperCommand` and waits up to
+  30 seconds for it to answer. Until patch 1.2.0 (not released yet) it waited 10, and on a Mac the
+  helper's first start took 13, so the first TV link failed *(seen on a Mac)*. Files are cached in
   `~/.cache/match3d-reborn-tv/` for a day (4 GB at most).
 - **Picture** (`d3dbridge.c`). The DLL first tests, on a test device, whether a shared texture can
   be opened on a second device. If it can't (Wine 11.23 with DXVK 2.6.2), it bridges every shared
@@ -129,7 +132,10 @@ where the game never looked; the patcher removes both.) Nothing in the game fold
   and the DLL copies each finished frame across, using AVPro's keyed-mutex calls as the signal.
   Copies go through three staging textures, so they don't stall the game, and unchanged frames
   aren't copied again. Only standard D3D11/DXGI calls are used. With DXVK 3.x the opening test
-  might throw instead of failing, so stay on DXVK 2.6.2 until that's checked.
+  might throw instead of failing, so stay on DXVK 2.6.2 until that's checked. DXVK-macOS (the Mac
+  patcher) has no keyed mutex at all: there the DLL hooks the texture's `QueryInterface` and hands
+  out its own, whose calls only signal the bridge, and bridges every shared texture (patch 1.2.0,
+  not released yet).
 - **Seeking** (`d3dbridge.c`). The DLL hooks Wine's media engine: a seek stops the media session
   and restarts it at the new position, and the player reports "seeking", then "seeked", as on
   Windows. A seek after the video ended plays on from the new position, and joining a room whose
@@ -161,6 +167,72 @@ Two separate problems, both fixed in `wasd.c`:
 All addresses are for one runtime build and are checked against the code first. After a runtime
 update that moves them, the DLL logs "runtime build differs" and does nothing.
 
+## 6. Wine holds a private copy of every big DLL
+
+Windows maps a DLL's sections from the file, so the system can drop their pages and read them
+again when memory runs short. Wine does that only for sections that start on a page boundary
+(4 KB) in the file. Most DLLs keep their sections at 512-byte steps, and Wine reads those into
+private memory instead, whole, even the parts the game never uses (`map_image_into_view` in
+`dlls/ntdll/unix/virtual.c`). For this game that's about 1 GB: `Match3D.Runtime.dll` (260 MB, in
+each launcher process), `Match3D.Native.dll` (244 MB), `GameAssembly.dll` (115 MB),
+`UnityPlayer.dll` (29 MB) and a few smaller ones. On a Mac with 8 GB, macOS compresses or swaps
+them along with the rest.
+
+**What the patcher does:** a second change to `ntdll.dll`
+([src/ntdll/aligned-dll-cache.diff](../src/ntdll/aligned-dll-cache.diff), in `open_dll_file`)
+keeps page-aligned copies of such DLLs (8 MB or more) in the folder the environment variable
+`WINE_ALIGNED_DLL_CACHE` names, a Windows path. The Lutris entry and the Mac launcher set it to
+`C:/ProgramData/m3dr-dll-cache`, a folder in the prefix; the game folder isn't touched.
+
+- A copy holds each section at its address in the image, so Wine maps it from the file. Only the
+  section table differs from the original, and the module keeps the original's name and path.
+- The first load of a DLL makes its copy (under a temporary name, then renamed); later loads use
+  it. Copies are named after the original's path, size and time stamp, so a game update makes a
+  new one and the old one is deleted. Without the variable, or if a copy can't be made, Wine reads
+  the DLL as before.
+- Wine prints `wine: made a page-aligned copy of ...` or `wine: mapping ... from its page-aligned
+  copy` (in the Mac's `logs/wine.log`, or Lutris's output).
+- Pages Wine changes when it relocates a DLL stay private, but those are few.
+- Measured on Linux, outside the game: the launcher's private memory went from 322 to 73 MB, and
+  the six biggest game DLLs, with every page read, from 506 to 28 MB. On a Mac the game runs with
+  the copies and maps its DLLs from them: of 925 MB of mapped files, 6.6 MB was in memory, and the
+  launcher went from 1021 to 653 MB *(tested on a Mac)*. It didn't stop the stutter on the 8 GB
+  test Mac, where the game's own data takes most of the memory (see [macOS](macos.md#known-limits)).
+  Not yet tested in a game session on Linux.
+- The copies take about 850 MB of disk. `check` counts them and warns when the Lutris entry lacks
+  the variable (`update` adds it); removing the patches deletes them.
+
+Patch 1.2.0, not released yet.
+
+## 7. Textures take more memory than a small Mac has
+
+The game has no texture-quality setting. Unity, the engine it's built with, has one: the
+"master texture limit", which skips the largest mipmap levels of every texture (1 = half width and
+height, a quarter of the memory). On a Mac with 8 GB the game needs more memory than there is, so
+the patch can turn that setting on.
+
+**What the patcher does:** `rebornmf.dll` ([src/rebornmf/texlimit.c](../src/rebornmf/texlimit.c))
+reads the environment variable `REBORN_TEXTURE_LIMIT`: `0` full size (the default), `1` half,
+`2` quarter, `3` an eighth.
+
+- It finds Unity's `get_masterTextureLimit` and `set_masterTextureLimit` in `UnityPlayer.dll`'s
+  table of internal calls by name, and checks their code before it uses them. If either doesn't
+  match, it logs that and changes nothing.
+- Unity's settings may only change on the game's main thread, between frames. The DLL hooks
+  `UnityPlayer.dll`'s import of `PeekMessageA`, which Unity's main loop calls once per frame.
+  Once a second it reads the limit there and sets it again if the game reset it (when it switches
+  quality levels). A smaller size the game chose itself is kept.
+- The Mac launcher sets `REBORN_TEXTURE_LIMIT=1` on Macs with 8 GB or less. A
+  `REBORN_TEXTURE_LIMIT=` line in `extra-env` overrides it. On Linux nothing sets it; add it to the
+  Lutris entry (Configure > System options > Environment variables) to try it.
+- `check` shows the size the last session used ("textures half size").
+- It shrinks room and object textures: in a quiet room on the 8 GB test Mac, the game's texture
+  memory went from 1.3 GB to 0.8 GB at half size. It doesn't shrink avatars' textures: with 17
+  avatars in a room it stayed about 1.6 GB at half and at quarter size, and the stutter remained
+  *(tested on a Mac)*.
+
+Patch 1.2.0, not released yet.
+
 ## What the patcher writes where
 
 | What | Where |
@@ -169,6 +241,7 @@ update that moves them, the DLL logs "runtime build differs" and does nothing.
 | DXVK 2.6.2 (if Lutris doesn't have it) | `<Lutris data>/runtime/dxvk/v2.6.2/` |
 | Lutris entry | a row in `<Lutris data>/pga.db` (backed up first as `pga.db.m3dr-backup-<time>`) and `<Lutris config>/games/match3d-reborn-<time>.yml`. `update` rewrites the `.yml` only where it has to, after a backup (`.yml.m3dr-backup-<time>`) and only while Lutris is closed |
 | Wine prefix | `~/Games/match3d-reborn-prefix/` by default; `rebornmf.dll` in its `system32` (and `ncrypt.dll` on Wine 8.3), registry keys, a drive letter, and `m3dr-patch.json` (patch and Wine version) |
+| Page-aligned copies of the game's big DLLs | `<prefix>/drive_c/ProgramData/m3dr-dll-cache/`, made when the game first loads them (section 6) |
 | Patch files and TV helper | `~/.local/share/m3dr-linux-patcher/` |
 
 `<Lutris data>` is `~/.local/share/lutris` (Flatpak: `~/.var/app/net.lutris.Lutris/data/lutris`).
@@ -183,17 +256,19 @@ with `flatpak-spawn --host python3 ...`. That needs `python3` and `ffmpeg` on th
 `m3dr-patcher check` (and the end of every install and update) reads the game files and looks for
 everything the DLL patches, without starting the game:
 
-- the Lutris entry's Wine, its `ntdll.dll` and its `WINE_SKIP_TLS_CALLBACKS`, and the registered
-  TV handlers;
+- the Lutris entry's Wine, its `ntdll.dll`, its `WINE_SKIP_TLS_CALLBACKS` and
+  `WINE_ALIGNED_DLL_CACHE`, the registered TV handlers and the page-aligned DLL copies;
 - the release ID and the SHA-256 of `Match3D.Native.dll`, compared with the builds listed under
   `tested_runtime` in `manifest.json`;
 - the two `videoApi = WinRT` instructions (the same byte pattern the DLL uses);
 - the five Unity function pointers the WASD fix wraps, and the call sites that use them;
 - the bytes of the two host checks the WASD fix skips.
 
+On a Mac it also looks at the app, the launcher and the private Python and ffmpeg.
+
 It then reads the newest game session in `rebornmf.log` and reports what the DLL actually did:
 "TV video backend switched", "video picture bridge installed", "seeking added" (on Wine 11.23:
-"Wine does it itself"), "WASD works in rooms you host", how many TV links opened and how many
-failed. If the game changed so that a fix no longer
+"Wine does it itself"), "WASD works in rooms you host", the texture size, how many TV links
+opened and how many failed. If the game changed so that a fix no longer
 applies, the DLL leaves that part alone (the game keeps working, just without that fix) and `check`
 says which part.

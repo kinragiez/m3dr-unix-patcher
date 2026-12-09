@@ -21,7 +21,7 @@ STRIP="${STRIP:-x86_64-w64-mingw32-strip}"
 VERSION="$(sed -n 's/^PATCHER_VERSION="\(.*\)"/\1/p' m3dr-patcher)"
 OUT=build/m3dr-linux-patch
 CACHE="${M3DR_CACHE:-cache}"
-WINE_DIFFS="src/ntdll/skip-tls-callbacks.diff src/mmdevapi/follow-default-device.diff"
+WINE_DIFFS="src/ntdll/skip-tls-callbacks.diff src/ntdll/aligned-dll-cache.diff src/mmdevapi/follow-default-device.diff"
 # Same sources, same bytes: no build timestamp in the DLLs, so "is it up to
 # date" checks can compare files.
 REPRO="-Wl,--no-insert-timestamp"
@@ -40,7 +40,8 @@ fail() { echo "error: $*" >&2; exit 1; }
 # Wine's own 64-bit ntdll.dll and mmdevapi.dll (PE halves), built from the
 # Wine source the runner was built from, with the changes in src/:
 #   ntdll.dll     skips the TLS callbacks of the DLLs named in
-#                 WINE_SKIP_TLS_CALLBACKS (all platforms)
+#                 WINE_SKIP_TLS_CALLBACKS, and maps big DLLs from page-aligned
+#                 copies in the folder WINE_ALIGNED_DLL_CACHE names (all platforms)
 #   mmdevapi.dll  follows the default audio device when it changes, e.g. when
 #                 headphones are plugged in (macOS only: Wine's macOS driver
 #                 doesn't, the Linux ones do)
@@ -87,6 +88,7 @@ build_wine_dlls() {
         || { tail -30 "$wine/build/make-dlls.log" >&2; fail "building the Wine DLLs failed (log: $wine/build/make-dlls.log)"; }
     "$STRIP" -o "$OUT/dlls/ntdll.dll" "$wine/build/dlls/ntdll/x86_64-windows/ntdll.dll"
     grep -a -F WINE_SKIP_TLS_CALLBACKS "$OUT/dlls/ntdll.dll" >/dev/null || fail "the built ntdll.dll lacks the TLS change"
+    grep -a -F WINE_ALIGNED_DLL_CACHE "$OUT/dlls/ntdll.dll" >/dev/null || fail "the built ntdll.dll lacks the aligned-copies change"
     "$STRIP" -o "$OUT/dlls/mmdevapi.dll" "$wine/build/dlls/mmdevapi/x86_64-windows/mmdevapi.dll"
 }
 
@@ -104,9 +106,10 @@ build_wine_dlls
     src/ncrypt/main.c src/ncrypt/stubs.c src/ncrypt/ncrypt.def -lbcrypt
 
 # rebornmf.dll: TV video (backend switch, http/HLS, picture bridge, seeking)
-# and the WASD fixes.
+# the WASD fixes and the texture limit.
 "$CC" -O2 -Wall -shared -s $REPRO -o "$OUT/dlls/rebornmf.dll" \
-    src/rebornmf/rebornmf.c src/rebornmf/d3dbridge.c src/rebornmf/wasd.c src/rebornmf/rebornmf.def \
+    src/rebornmf/rebornmf.c src/rebornmf/d3dbridge.c src/rebornmf/wasd.c src/rebornmf/texlimit.c \
+    src/rebornmf/rebornmf.def \
     -lmfplat -lmfuuid -lole32 -lwinhttp -luuid -ldxguid
 
 cp tv/reborn_tv_helper.py "$OUT/tv/"

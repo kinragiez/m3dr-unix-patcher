@@ -827,6 +827,8 @@ remove_patches() {  # remove_patches WINE_BIN PREFIX (WINE_BIN "": only the file
         warn "the entry's Wine is gone, so the patch's registry settings stay in the prefix (without the DLL they do nothing)"
     fi
     rm -f "$pfx/drive_c/m3dr-patch.reg" "$pfx/drive_c/windows/system32/rebornmf.dll" "$pfx/m3dr-patch.json"
+    # The page-aligned DLL copies (WINE_ALIGNED_DLL_CACHE); only the patched ntdll.dll uses them.
+    rm -rf "$pfx/drive_c/ProgramData/m3dr-dll-cache"
     # Only patch 1.0's ncrypt.dll, not Wine's own copy.
     is_wine_builtin "$pfx/drive_c/windows/system32/ncrypt.dll" || rm -f "$pfx/drive_c/windows/system32/ncrypt.dll"
     ok "patches removed from $pfx"
@@ -906,6 +908,12 @@ check_prefix() {  # check_prefix PREFIX GAME_FOLDER ROUTE
     done
     if [ -n "$mapped" ]; then ok "game folder reachable as drive ${mapped^^} (the updater refuses Z:)"
     else bad "no drive letter for the game folder: the launcher's updater refuses to run from Z:"; fi
+    # WINE_ALIGNED_DLL_CACHE in the Lutris entry (C:/ProgramData/m3dr-dll-cache)
+    [ "$route" = legacy ] && return 0
+    local cache="$pfx/drive_c/ProgramData/m3dr-dll-cache" n
+    n="$(find "$cache" -maxdepth 1 -type f -name '*-1-*.dll' 2>/dev/null | wc -l)"
+    if [ "$n" -gt 0 ]; then ok "page-aligned copies of $n big DLLs ($(du -sm "$cache" | cut -f1) MB): they take less memory"
+    else info "no page-aligned DLL copies yet: the game makes them when it starts (in $cache)"; fi
 }
 
 check_runtime() {

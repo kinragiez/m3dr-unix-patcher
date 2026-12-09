@@ -76,6 +76,14 @@ int main(int argc, char **argv) {
     if (!dst) return 1;
     ID3D11Texture2D_QueryInterface(src, &IID_IDXGIKeyedMutex, (void **)&ks);
     ID3D11Texture2D_QueryInterface(dst, &IID_IDXGIKeyedMutex, (void **)&kd);
+    {   /* the same keyed mutex through IDXGIResource1 (DXVK-macOS has none: the bridge's own) */
+        IDXGIKeyedMutex *k2 = NULL; IUnknown *u1 = NULL, *u2 = NULL;
+        hr = IDXGIResource1_QueryInterface(r, &IID_IDXGIKeyedMutex, (void **)&k2);
+        if (k2) { IDXGIKeyedMutex_QueryInterface(k2, &IID_IUnknown, (void **)&u1); ID3D11Texture2D_QueryInterface(src, &IID_IUnknown, (void **)&u2); }
+        printf("keyed mutex via IDXGIResource1: hr=%08lx, same as the texture's %d, same object %d\n", hr, k2 == ks, u1 && u1 == u2);
+        if (u1) IUnknown_Release(u1); if (u2) IUnknown_Release(u2); if (k2) IDXGIKeyedMutex_Release(k2);
+    }
+    if (!ks || !kd) { printf("no keyed mutex: producer %p, consumer %p\n", (void *)ks, (void *)kd); return 1; }
     RECT rc = { 0, 0, w, h }; MFARGB bk = { 0, 0, 0, 255 }; LONGLONG pts; int frames = 0;
     int iv = argc > 3 ? atoi(argv[3]) : 50, n = 4000 / iv;
     for (int i = 0; i < n; i++) {

@@ -55,6 +55,10 @@ CLASSES32 = r"HKEY_LOCAL_MACHINE\Software\Classes\Wow6432Node\CLSID"
 # DLLs named in TLS_ENV; without it the game's anti-tamper freezes the game.
 TLS_ENV, TLS_DLL = "WINE_SKIP_TLS_CALLBACKS", "GameAssembly.dll"
 DOTNET_ENV = {"DOTNET_EnableWriteXorExecute": "0", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
+# The patched ntdll.dll maps big DLLs from page-aligned copies in this folder of
+# the prefix, instead of reading them into each process's memory (about 1 GB less
+# private memory for the game and its launcher). Same folder as the Mac launcher's.
+ALIGNED_ENV, ALIGNED_DIR = "WINE_ALIGNED_DLL_CACHE", "C:/ProgramData/m3dr-dll-cache"
 
 # Code the in-memory patches expect in Match3D.Native.dll. These mirror the
 # checks rebornmf.dll makes at runtime (rebornmf.c: match_site; wasd.c: slots
@@ -216,7 +220,7 @@ def lutris_config(args):
     return {
         "game": {"arch": "win64", "exe": os.path.join(args.game_dir, EXE), "prefix": args.prefix,
                  "working_dir": args.game_dir},
-        "system": {"env": {**DOTNET_ENV, TLS_ENV: TLS_DLL}, "gamescope": False},
+        "system": {"env": {**DOTNET_ENV, TLS_ENV: TLS_DLL, ALIGNED_ENV: ALIGNED_DIR}, "gamescope": False},
         # Never disable mscoree here: Wine needs it to load the launcher's .NET files.
         "wine": {"dxvk": True, "dxvk_version": args.dxvk, "overrides": {"winemenubuilder.exe": "d"},
                  "version": args.wine_version},
@@ -314,6 +318,8 @@ def lutris_check(args):
     for key, want in DOTNET_ENV.items():
         if str(env.get(key, "")) != want:
             print(f"FAIL environment variable {key}={want} missing")
+    if args.route != "legacy" and not env.get(ALIGNED_ENV):
+        print(f"WARN environment variable {ALIGNED_ENV}={ALIGNED_DIR} missing (the game uses more memory; run: m3dr-patcher update)")
     if wine.get("dxvk") is False:
         print("FAIL DXVK is turned off (the game needs it for Direct3D 11)")
     elif wine.get("dxvk_version") and args.runtime_dir and not os.path.isfile(
@@ -354,6 +360,9 @@ def set_entry(cfg, args):
         if str(env.get(key, "")) != want:
             env[key] = want
             changes.append(f"environment variable {key}={want}")
+    if not env.get(ALIGNED_ENV):
+        env[ALIGNED_ENV] = ALIGNED_DIR
+        changes.append(f"environment variable {ALIGNED_ENV}={ALIGNED_DIR}")
     overrides = wine.get("overrides") if isinstance(wine.get("overrides"), dict) else {}
     if "ncrypt" in overrides:
         del overrides["ncrypt"]
@@ -624,6 +633,9 @@ def log_summary(args):
         print("WARN TV video: the backend switch didn't run (was the game window opened?)")
     if not has("d3d bridge: installed"):
         print("WARN video picture bridge not installed")
+    elif has("no keyed mutex here"):
+        print("OK   video picture bridge installed (with its own keyed mutex, which DXVK-macOS lacks; "
+              "copies every video frame)")
     elif has("bridging all of them"):
         print("OK   video picture bridge installed (copies every video frame: this Wine can't share them)")
     else:
@@ -642,14 +654,33 @@ def log_summary(args):
         print("FAIL WASD fix: the runtime build changed, the fix switched itself off")
     elif has("REBORN_WASD_HOSTFIX=0"):
         print("INFO WASD host fix turned off with REBORN_WASD_HOSTFIX=0")
+    limits = re.findall(r"textures: limit was \d+ \([^)]*\), now \d+ \(([^)]*)\)", text)
+    if has("textures: REBORN_TEXTURE_LIMIT=") and "isn't 0 to" in text:
+        print("WARN REBORN_TEXTURE_LIMIT must be 0 (full size), 1 (half), 2 (quarter) or 3 (eighth)")
+    elif re.search(r"textures: .*(nothing changed|stopped)", text):
+        print("WARN texture limit (REBORN_TEXTURE_LIMIT): Unity's setting wasn't found or didn't take; "
+              "textures stay full size")
+    elif limits:
+        print(f"OK   textures {limits[-1]} (REBORN_TEXTURE_LIMIT)")
+    elif has("from the next frame on"):
+        print("INFO texture limit (REBORN_TEXTURE_LIMIT) ready, not applied yet")
     opened = len(re.findall(r"rebornmf: open http", text))
     ready = len(re.findall(r"rebornmf: ready http", text))
     failed = len(re.findall(r"rebornmf: failed http", text))
     if opened:
         print(f"INFO TV links opened: {opened}, ready to play: {ready}, failed: {failed}")
     timeouts = len(re.findall(r"no reply from helper", text))
-    if re.search(r"could not start helper|helper not reachable", text):
+    unreachable = len(re.findall(r"helper not reachable", text))
+    if has("could not start helper"):
         print("FAIL the TV download helper didn't start; check python3 and ffmpeg (m3dr-patcher check)")
+    elif unreachable and ready:
+        # It was started but answered only after the DLL stopped waiting
+        # (10 s before patch 1.2.0, 30 s since).
+        print(f"WARN {unreachable} TV link(s) failed: the TV download helper wasn't answering yet; "
+              "links opened later played")
+    elif unreachable:
+        print("FAIL the TV download helper didn't answer; check python3 and ffmpeg (m3dr-patcher check) "
+              "and ~/.cache/match3d-reborn-tv/helper.log")
     elif timeouts:
         # rebornmf.dll before the fix gave up after Wine 11's 21 s default
         # while the helper was still downloading a long video.

@@ -1,0 +1,301 @@
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -2707,6 +2707,272 @@
+ 
+ 
+ /***********************************************************************
++ *	Page-aligned copies of big DLLs (WINE_ALIGNED_DLL_CACHE)
++ *
++ * Most DLLs keep their sections at 512-byte steps in the file. Wine can't
++ * mmap such sections, so it reads them into private memory: every process
++ * holds its own copy of the whole DLL, which the system can't drop when
++ * memory runs short. WINE_ALIGNED_DLL_CACHE names a folder (a DOS path) for
++ * copies of big DLLs that have each section at its RVA in the file; the DLL
++ * is mapped from that copy, so its pages stay file-backed. Only the section
++ * table differs from the original, and the module keeps the original's name
++ * and file id. A copy is named after a hash of the original's path, its size
++ * and its time stamp, so a changed DLL gets a new copy and the old one is
++ * deleted.
++ */
++static WCHAR aligned_dll_cache[MAX_PATH];
++
++#define ALIGNED_MIN_SIZE (8 << 20)   /* smaller DLLs aren't worth a copy */
++#define ALIGNED_PAGE     0x1000
++#define ALIGNED_SECTOR   0x1ff       /* the unix side rounds file offsets down to 512 bytes */
++#define ALIGNED_HEADER   0x1000      /* headers are read from the first page only */
++#define ALIGNED_CHUNK    (4 << 20)
++#define ALIGNED_SECTIONS 96
++
++struct aligned_range { ULONG from, size, to; };
++
++static NTSTATUS aligned_read( HANDLE file, void *buf, ULONG size, ULONGLONG pos )
++{
++    IO_STATUS_BLOCK io;
++    LARGE_INTEGER off;
++    NTSTATUS status;
++
++    off.QuadPart = pos;
++    status = NtReadFile( file, 0, NULL, NULL, &io, buf, size, &off, NULL );
++    if (!status && io.Information != size) status = STATUS_END_OF_FILE;
++    return status;
++}
++
++static NTSTATUS aligned_write( HANDLE file, const void *buf, ULONG size, ULONGLONG pos )
++{
++    IO_STATUS_BLOCK io;
++    LARGE_INTEGER off;
++    NTSTATUS status;
++
++    off.QuadPart = pos;
++    status = NtWriteFile( file, 0, NULL, NULL, &io, buf, size, &off, NULL );
++    if (!status && io.Information != size) status = STATUS_DISK_FULL;
++    return status;
++}
++
++/* Turns the header into the copy's (only the section table changes) and lists
++ * the ranges to copy. Returns the size of the copy, or 0 if the DLL doesn't
++ * need one. A section's file range is computed as in map_image_into_view
++ * (unix/virtual.c); the copy holds those bytes at the section's RVA, then
++ * zeros to the end of the page, so Wine maps the same contents. */
++static ULONGLONG aligned_layout( BYTE *hdr, ULONGLONG file_size, ULONG *headers_size,
++                                 struct aligned_range *ranges, ULONG *count )
++{
++    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)hdr;
++    IMAGE_NT_HEADERS *nt;
++    IMAGE_SECTION_HEADER *sec;
++    ULONG i, align, map_size, start, size;
++    ULONGLONG end = ALIGNED_PAGE;
++    BOOL unaligned = FALSE;
++
++    *count = 0;
++    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
++    if (dos->e_lfanew < (LONG)sizeof(*dos) || dos->e_lfanew > ALIGNED_HEADER - (LONG)sizeof(*nt)) return 0;
++    nt = (IMAGE_NT_HEADERS *)(hdr + dos->e_lfanew);
++    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
++    /* SectionAlignment and SizeOfHeaders are at the same place in 32- and 64-bit headers */
++    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
++        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) return 0;
++    align = nt->OptionalHeader.SectionAlignment;
++    if (align < ALIGNED_PAGE || (align & (align - 1))) return 0;
++    if (nt->FileHeader.NumberOfSections > ALIGNED_SECTIONS) return 0;
++    sec = IMAGE_FIRST_SECTION( nt );
++    *headers_size = nt->OptionalHeader.SizeOfHeaders;
++    if (*headers_size > ALIGNED_HEADER || *headers_size > file_size ||
++        (BYTE *)(sec + nt->FileHeader.NumberOfSections) > hdr + *headers_size)
++        return 0;
++
++    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
++    {
++        map_size = sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
++        map_size = (map_size + align - 1) & ~(align - 1);
++        start = sec[i].PointerToRawData & ~ALIGNED_SECTOR;
++        size = ((sec[i].PointerToRawData & ALIGNED_SECTOR) + sec[i].SizeOfRawData + ALIGNED_SECTOR) & ~ALIGNED_SECTOR;
++        if (size > map_size) size = map_size;
++        if (!sec[i].PointerToRawData || !size) continue;  /* nothing mapped from the file */
++        /* shared sections are mapped another way; leave such DLLs alone */
++        if ((sec[i].Characteristics & IMAGE_SCN_MEM_SHARED) && (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE))
++            return 0;
++        if ((sec[i].VirtualAddress & (ALIGNED_PAGE - 1)) || sec[i].VirtualAddress < ALIGNED_PAGE) return 0;
++        /* a truncated file: leave it to Wine to report */
++        if (sec[i].PointerToRawData >= file_size || start + size > ((file_size + ALIGNED_SECTOR) & ~ALIGNED_SECTOR))
++            return 0;
++        if (start & (ALIGNED_PAGE - 1)) unaligned = TRUE;
++        ranges[*count].from = start;
++        ranges[*count].size = min( size, file_size - start );  /* the rest is zeros, as in Wine */
++        ranges[*count].to = sec[i].VirtualAddress;
++        (*count)++;
++        sec[i].PointerToRawData = sec[i].VirtualAddress;
++        sec[i].SizeOfRawData = (size + ALIGNED_PAGE - 1) & ~(ALIGNED_PAGE - 1);
++        if (sec[i].VirtualAddress + sec[i].SizeOfRawData > end) end = sec[i].VirtualAddress + sec[i].SizeOfRawData;
++    }
++    return unaligned ? end : 0;
++}
++
++/* Deletes the other copies of the same DLL (older versions of it). A copy
++ * that another process is still writing is open without FILE_SHARE_DELETE,
++ * so it stays. */
++static void delete_old_copies( HANDLE dir, ULONG hash, const WCHAR *keep, void *buf )
++{
++    FILE_DIRECTORY_INFORMATION *info;
++    UNICODE_STRING mask, str, keep_str;
++    OBJECT_ATTRIBUTES attr;
++    IO_STATUS_BLOCK io;
++    WCHAR mask_buf[16];
++    BOOLEAN restart = TRUE;
++    HANDLE file;
++
++    swprintf( mask_buf, ARRAY_SIZE(mask_buf), L"%08x-*", hash );
++    RtlInitUnicodeString( &mask, mask_buf );
++    RtlInitUnicodeString( &keep_str, keep );
++    while (!NtQueryDirectoryFile( dir, 0, NULL, NULL, &io, buf, ALIGNED_CHUNK, FileDirectoryInformation,
++                                  FALSE, &mask, restart ))
++    {
++        restart = FALSE;
++        for (info = buf;; info = (FILE_DIRECTORY_INFORMATION *)((BYTE *)info + info->NextEntryOffset))
++        {
++            str.Buffer = info->FileName;
++            str.Length = str.MaximumLength = info->FileNameLength;
++            InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, dir, NULL );
++            if (!(info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !RtlEqualUnicodeString( &str, &keep_str, TRUE ) &&
++                !NtOpenFile( &file, DELETE | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
++                             FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE | FILE_SYNCHRONOUS_IO_NONALERT ))
++                NtClose( file );
++            if (!info->NextEntryOffset) break;
++        }
++    }
++}
++
++/* Returns a handle to the page-aligned copy of a big DLL and closes the
++ * original's, or returns the original's if the DLL needs no copy or one can't
++ * be made. */
++static HANDLE use_aligned_copy( const UNICODE_STRING *nt_name, HANDLE file )
++{
++    FILE_STANDARD_INFORMATION std;
++    FILE_BASIC_INFORMATION basic;
++    FILE_END_OF_FILE_INFORMATION eof;
++    FILE_DISPOSITION_INFORMATION disp;
++    union { FILE_RENAME_INFORMATION info; BYTE bytes[sizeof(FILE_RENAME_INFORMATION) + MAX_PATH * sizeof(WCHAR)]; } ren;
++    struct aligned_range ranges[ALIGNED_SECTIONS];
++    UNICODE_STRING dir_nt = { 0 }, str;
++    OBJECT_ATTRIBUTES attr;
++    IO_STATUS_BLOCK io;
++    WCHAR name[MAX_PATH], tmp[MAX_PATH];
++    const WCHAR *base, *p, *end = nt_name->Buffer + nt_name->Length / sizeof(WCHAR);
++    HANDLE dir = 0, copy = 0, out = 0;
++    BYTE *orig = NULL, *hdr, *buf;
++    SIZE_T alloc_size = 2 * ALIGNED_HEADER + ALIGNED_CHUNK;
++    ULONGLONG copy_size;
++    ULONG hash = 0x811c9dc5, headers_size, count, i, done, len;
++    NTSTATUS status;
++
++    if (NtQueryInformationFile( file, &io, &std, sizeof(std), FileStandardInformation ) ||
++        std.EndOfFile.QuadPart < ALIGNED_MIN_SIZE ||
++        NtQueryInformationFile( file, &io, &basic, sizeof(basic), FileBasicInformation ))
++        return file;
++    if (NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&orig, 0, &alloc_size, MEM_COMMIT, PAGE_READWRITE ))
++        return file;
++    hdr = orig + ALIGNED_HEADER;
++    buf = hdr + ALIGNED_HEADER;
++    if (aligned_read( file, orig, ALIGNED_HEADER, 0 )) goto done;
++    memcpy( hdr, orig, ALIGNED_HEADER );
++    if (!(copy_size = aligned_layout( hdr, std.EndOfFile.QuadPart, &headers_size, ranges, &count ))) goto done;
++
++    for (base = p = nt_name->Buffer; p < end; p++)
++    {
++        hash = (hash ^ RtlUpcaseUnicodeChar( *p )) * 0x01000193;
++        if (*p == '\\') base = p + 1;
++    }
++    if (end - base > 100) goto done;
++    swprintf( name, ARRAY_SIZE(name), L"%08x-%I64x-%I64x-1-%.*s", hash, std.EndOfFile.QuadPart,
++              basic.LastWriteTime.QuadPart, (int)(end - base), base );
++
++    if ((status = RtlDosPathNameToNtPathName_U_WithStatus( aligned_dll_cache, &dir_nt, NULL, NULL ))) goto failed;
++    InitializeObjectAttributes( &attr, &dir_nt, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if ((status = NtCreateFile( &dir, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attr, &io, NULL, 0,
++                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN_IF,
++                                FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 )))
++        goto failed;
++
++    /* a copy made before is used if its size and header are right */
++    RtlInitUnicodeString( &str, name );
++    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, dir, NULL );
++    if (!NtOpenFile( &copy, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
++                     FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE ))
++    {
++        if (!NtQueryInformationFile( copy, &io, &std, sizeof(std), FileStandardInformation ) &&
++            std.EndOfFile.QuadPart == copy_size && !aligned_read( copy, buf, headers_size, 0 ) &&
++            !memcmp( buf, hdr, headers_size ))
++        {
++            MESSAGE( "wine: mapping %s from its page-aligned copy\n", debugstr_us(nt_name) );
++            goto done;
++        }
++        NtClose( copy );
++        copy = 0;
++    }
++
++    /* make it under a temporary name, then rename it */
++    swprintf( tmp, ARRAY_SIZE(tmp), L"%s.%x.tmp", name, HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess ) );
++    RtlInitUnicodeString( &str, tmp );
++    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, dir, NULL );
++    if ((status = NtCreateFile( &out, GENERIC_WRITE | DELETE | SYNCHRONIZE, &attr, &io, NULL,
++                                FILE_ATTRIBUTE_NORMAL, 0, FILE_OVERWRITE_IF,
++                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0 )))
++        goto failed;
++    if ((status = aligned_write( out, hdr, headers_size, 0 ))) goto failed;
++    for (i = 0; i < count; i++)
++    {
++        for (done = 0; done < ranges[i].size; done += len)
++        {
++            len = min( ranges[i].size - done, ALIGNED_CHUNK );
++            if ((status = aligned_read( file, buf, len, (ULONGLONG)ranges[i].from + done ))) goto failed;
++            if ((status = aligned_write( out, buf, len, (ULONGLONG)ranges[i].to + done ))) goto failed;
++        }
++    }
++    eof.EndOfFile.QuadPart = copy_size;
++    if ((status = NtSetInformationFile( out, &io, &eof, sizeof(eof), FileEndOfFileInformation ))) goto failed;
++    ren.info.ReplaceIfExists = TRUE;
++    ren.info.RootDirectory = dir;
++    ren.info.FileNameLength = wcslen( name ) * sizeof(WCHAR);
++    memcpy( ren.info.FileName, name, ren.info.FileNameLength );
++    if ((status = NtSetInformationFile( out, &io, &ren, sizeof(ren), FileRenameInformation ))) goto failed;
++    NtClose( out );
++    out = 0;
++    RtlInitUnicodeString( &str, name );
++    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, dir, NULL );
++    if ((status = NtOpenFile( &copy, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
++                              FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE )))
++        goto failed;
++    MESSAGE( "wine: made a page-aligned copy of %s (WINE_ALIGNED_DLL_CACHE)\n", debugstr_us(nt_name) );
++    delete_old_copies( dir, hash, name, buf );
++    goto done;
++
++failed:
++    MESSAGE( "wine: couldn't make a page-aligned copy of %s (status %lx), mapping the DLL itself\n",
++             debugstr_us(nt_name), status );
++    if (out)
++    {
++        disp.DoDeleteFile = TRUE;
++        NtSetInformationFile( out, &io, &disp, sizeof(disp), FileDispositionInformation );
++        NtClose( out );
++    }
++done:
++    if (dir) NtClose( dir );
++    RtlFreeUnicodeString( &dir_nt );
++    alloc_size = 0;
++    NtFreeVirtualMemory( NtCurrentProcess(), (void **)&orig, &alloc_size, MEM_RELEASE );
++    if (!copy) return file;
++    NtClose( file );
++    return copy;
++}
++
++
++/***********************************************************************
+  *	open_dll_file
+  *
+  * Open a file for a new dll. Helper for find_dll_file.
+@@ -2754,6 +3020,8 @@
+         }
+     }
+ 
++    if (aligned_dll_cache[0]) handle = use_aligned_copy( nt_name, handle );
++
+     size.QuadPart = 0;
+     status = NtCreateSection( mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY |
+                               SECTION_MAP_READ | SECTION_MAP_EXECUTE,
+@@ -4242,6 +4510,16 @@
+         skip_tls_modules[val_str.Length / sizeof(WCHAR)] = 0;
+     }
+ 
++    {
++        UNICODE_STRING aligned_str = RTL_CONSTANT_STRING( L"WINE_ALIGNED_DLL_CACHE" );
++
++        val_str.Buffer = aligned_dll_cache;
++        val_str.MaximumLength = sizeof(aligned_dll_cache) - sizeof(WCHAR);
++        if (RtlQueryEnvironmentVariable_U( NULL, &aligned_str, &val_str ))
++            val_str.Length = 0;
++        aligned_dll_cache[val_str.Length / sizeof(WCHAR)] = 0;
++    }
++
+     InitializeObjectAttributes( &attr, &session_manager_str, OBJ_CASE_INSENSITIVE, 0, NULL );
+     if (!NtOpenKey( &hkey, KEY_QUERY_VALUE, &attr ))
+     {

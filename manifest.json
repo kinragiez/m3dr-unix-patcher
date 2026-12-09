@@ -11,7 +11,7 @@
     "path": "lib/wine/x86_64-windows/ntdll.dll",
     "source_url": "https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz",
     "source_sha256": "b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f",
-    "diff": "src/ntdll/skip-tls-callbacks.diff"
+    "diff": ["src/ntdll/skip-tls-callbacks.diff", "src/ntdll/aligned-dll-cache.diff"]
   },
   "mmdevapi": {
     "wine_version": "wine-11.23",
