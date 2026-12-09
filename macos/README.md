@@ -48,10 +48,9 @@ one line into Terminal; after that, everything happens in Mac windows.
 
 6. **Click Start the game** in the last window, then log in as usual.
 
-> [!NOTE]
-> Version 1.2.0 isn't released yet. Until it is, the line above installs 1.1.0, which asks its
-> questions in Terminal (press Enter for the suggested answer), installs ffmpeg only through
-> Homebrew, shows no picture on the in-game TVs and keeps the sound on the speakers.
+> [!TIP]
+> Set up with version 1.1.0 or older? Paste the same line again: it updates the setup, with the
+> TV picture, the headphones fix and the windows.
 
 ## Play
 
@@ -104,11 +103,10 @@ Fixes only the Mac needs:
 
 - **Sound follows your headphones.** Wine for macOS kept the game's sound on the speakers when
   you plugged in headphones. The patch's sound component follows the Mac's sound output.
-  *(Version 1.2.0.)*
 - **TV picture.** The Mac's graphics layer lacks a feature the game uses to pass video frames
-  along, so TVs played sound only. The patch now passes the frames itself. *(Version 1.2.0.)*
-- **Less memory.** On Macs with 8 GB, textures load at half size. *(Version 1.2.0.)*
-- **The game app starts the game.** In 1.1.0 it opened nothing. *(Version 1.2.0.)*
+  along, so TVs played sound only. The patch now passes the frames itself.
+- **Less memory.** On Macs with 8 GB, textures load at half size.
+- **The game app starts the game.** In version 1.1.0 it opened nothing.
 
 [docs/macos.md](../docs/macos.md) has the technical details and compares other ways to play on a
 Mac, such as Boot Camp or Parallels Desktop.

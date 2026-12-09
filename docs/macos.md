@@ -49,8 +49,8 @@ paste this line and press Enter:
 curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/download/m3dr-patcher-macos && bash m3dr-patcher-macos
 ```
 
-From there it asks everything in Mac windows (Mac patcher 1.2.0, which isn't released yet; the
-1.1.0 that the line gets until then asks in Terminal). The first one lists what it will add to the Mac and
+From there it asks everything in Mac windows (since Mac patcher 1.2.0; 1.1.0 asked in
+Terminal). The first one lists what it will add to the Mac and
 what's there already, with the disk space needed; nothing changes before you click **Set up**.
 When the game's website opens, click **Download for Windows**: a window waits and closes by
 itself once the download is complete. The patcher downloads the newest patch from this
@@ -139,12 +139,12 @@ The launcher runs Wine on `Match3D Reborn.exe` with:
   callbacks. Without it the game freezes as on stock Wine.
 - `WINE_ALIGNED_DLL_CACHE=C:/ProgramData/m3dr-dll-cache`: the patched `ntdll.dll` maps the game's
   big DLLs from page-aligned copies in that folder of the prefix, instead of reading each one into
-  memory (see [how it works](how-it-works.md#6-wine-holds-a-private-copy-of-every-big-dll)). Patch
-  1.2.0, not released yet. `WINE_ALIGNED_DLL_CACHE=` in `extra-env` turns it off.
+  memory (see [how it works](how-it-works.md#6-wine-holds-a-private-copy-of-every-big-dll)). Since patch
+  1.2.0. `WINE_ALIGNED_DLL_CACHE=` in `extra-env` turns it off.
 - `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` and `DOTNET_EnableWriteXorExecute=0`, as on Linux.
 - `REBORN_TEXTURE_LIMIT=1` on Macs with 8 GB or less (`sysctl hw.memsize`): textures at half size
-  (see [how it works](how-it-works.md#7-textures-take-more-memory-than-a-small-mac-has)). Patch
-  1.2.0, not released yet.
+  (see [how it works](how-it-works.md#7-textures-take-more-memory-than-a-small-mac-has)). Since patch
+  1.2.0.
 - `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` pointing at the MoltenVK that comes with Wine, and
   `MVK_CONFIG_RESUME_LOST_DEVICE=1`.
 - For DXVK: `DXVK_ASYNC=0`, `DXVK_CONFIG_FILE` pointing at `dxvk-macos.conf`, and MoltenVK
@@ -171,7 +171,7 @@ the DLL)*.
   and `rebornmf.dll`'s picture bridge uses that lock's calls as its signal. DXVK-macOS 1.10.3
   doesn't implement `IDXGIKeyedMutex` (its `d3d11.dll` doesn't contain the interface's ID)
   *(verified)*, so up to patch 1.1.0 the bridge didn't install, and TVs played sound without a
-  picture *(seen on a Mac)*. Patch 1.2.0 (not released yet) supplies the lock: where `d3d11.dll`
+  picture *(seen on a Mac)*. Patch 1.2.0 supplies the lock: where `d3d11.dll`
   has none, the bridge hooks the texture's `QueryInterface` and hands out its own keyed mutex,
   whose calls only signal the bridge, and bridges every shared texture. Tested on Linux with
   DXVK-macOS's `d3d11.dll` and a program that shares video frames the way AVPro does. On a Mac
@@ -186,7 +186,7 @@ the DLL)*.
 - **Memory**: on the 8 GB test Mac the game process uses 7 to 9 GB, and in a room with 16
   avatars macOS kept 4.8 GB of it compressed or swapped out, so the game waits for memory
   *(seen on a Mac)*. Most of that is the game's own data. Wine used to add about 1 GB of private
-  copies of the game's big DLLs; patch 1.2.0 (not released yet) maps them from page-aligned
+  copies of the game's big DLLs; patch 1.2.0 maps them from page-aligned
   copies on disk instead. The launcher shrank from 1021 to 653 MB and the game's DLLs stay
   mostly on disk, but the stutter remained *(tested on a Mac)*. Half-size textures (on 8 GB Macs,
   patch 1.2.0) shrink the room's textures but not the avatars', and didn't stop it either *(tested
@@ -345,7 +345,7 @@ Parallels 27 have dropped Intel *(verified)*.
 | Game folder on a drive letter other than Z: | the same `dosdevices` link | not needed |
 | DXVK 2.6.2 | DXVK-macOS 1.10.3 instead | not needed |
 | `rebornmf.dll` WinRT→MF switch for AVPro, WASD fixes | the same DLL (in-memory patches, Windows code) | not needed |
-| `rebornmf.dll` picture bridge | the same, with its own keyed mutex (DXVK-macOS has none); patch 1.2.0, not released yet | not needed |
+| `rebornmf.dll` picture bridge | the same, with its own keyed mutex (DXVK-macOS has none), since patch 1.2.0 | not needed |
 | MediaFoundation playback through GStreamer | GStreamer comes with Gcenx's Wine | not needed |
 | ffmpeg/python TV download helper | the same script, with the patcher's private ffmpeg and Python (or the Mac's own) | not needed |
 

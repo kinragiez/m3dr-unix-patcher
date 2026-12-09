@@ -67,10 +67,6 @@ curl -fLO https://github.com/kinragiez/m3dr-unix-patcher/releases/latest/downloa
 That's the only thing you type. Everything after it happens in Mac windows, and nothing changes
 before you click **Set up**. The **[Mac guide](macos/README.md)** walks you through it.
 
-> [!NOTE]
-> Version 1.2.0 isn't released yet. Until it is, this line installs 1.1.0, which asks its
-> questions in Terminal and shows no picture on the in-game TVs.
-
 ## What the patcher does
 
 It does these steps for you, and asks before each bigger one:
@@ -101,11 +97,11 @@ about it:
 | **The game freezes before its window opens.** | When the game loads its main file, a copy-protection routine in it runs. On current Wine that routine never finishes, and the game waits forever. Older Wine versions (8.1 to 8.3) didn't run it, and the game worked. The patch's version of Wine skips that routine for this one file. |
 | **The launcher can't install game updates.** | The game's updater refuses to work from the drive Wine normally uses for your files (Z:). The patcher gives the game folder its own drive letter, and sets a few Windows settings the launcher needs. |
 | **TVs stay on "Loading video…"** | The game asks for a Windows 10 video player that Wine doesn't have. While the game runs, the patch switches it to the video player Wine does support. That player can't stream YouTube-style links, so a small helper program downloads each video with [ffmpeg](https://ffmpeg.org/) first and hands the game an ordinary video file. |
-| **TVs play sound but no picture.** | The video player passes each frame to the game through shared graphics memory, which Wine can't share. The patch copies each frame across instead. *(On a Mac: version 1.2.0, not released yet.)* |
+| **TVs play sound but no picture.** | The video player passes each frame to the game through shared graphics memory, which Wine can't share. The patch copies each frame across instead. |
 | **WASD doesn't move you in rooms you host.** | The game's own movement code doesn't run while you host the room you're in. The patch skips that check. It also ignores Ctrl and Alt keys that Wine forgot to release, which blocked WASD too. |
-| **Wine uses more memory than it needs.** | Wine loads the game's biggest files completely into memory, about 1 GB. The patch's Wine uses copies laid out so that the system can leave the unused parts on disk. *(Version 1.2.0, not released yet.)* |
-| **Mac:** sound stays on the speakers when you plug in headphones. | The patch adds a fixed sound component to the Mac's Wine, which follows the Mac's sound output. *(Version 1.2.0, not released yet.)* |
-| **Mac with 8 GB:** the game needs more memory than there is. | The patch loads the room's textures at half size. *(Version 1.2.0, not released yet.)* |
+| **Wine uses more memory than it needs.** | Wine loads the game's biggest files completely into memory, about 1 GB. The patch's Wine uses copies laid out so that the system can leave the unused parts on disk. |
+| **Mac:** sound stays on the speakers when you plug in headphones. | The patch adds a fixed sound component to the Mac's Wine, which follows the Mac's sound output. |
+| **Mac with 8 GB:** the game needs more memory than there is. | The patch loads the room's textures at half size. |
 
 The fixes inside the game happen in memory while it runs: the game's files on disk stay
 untouched. Each fix first checks that the game's code is exactly what it expects. If a game
@@ -242,13 +238,13 @@ newer one replaces the file and starts again with the same command; if the file 
 replaced, the new one is saved in `~/.local/share/m3dr-linux-patcher` and runs from there. A
 newer copy, such as a test build, is never replaced by an older release, and a git checkout isn't
 touched (it says to `git pull`). `--offline` skips the check; `M3DR_NO_SELF_UPDATE=1` turns it off.
-*Not released yet: this comes with patcher 1.2.0. Patcher 1.1.0 updates itself only when the
-newest patch brings a newer patcher, and asks first.*
+Patchers before 1.2.0 update themselves only when the newest patch brings a newer patcher, and
+ask first.
 
 **Smaller textures.** `REBORN_TEXTURE_LIMIT=1` (half size), `2` (quarter) or `3` (an eighth) in
 the Lutris entry's environment variables (Configure > System options) makes Unity load the
 game's textures smaller. It shrinks rooms' textures, not avatars'. The Mac sets `1` by itself on
-Macs with 8 GB. *Not released yet (patch 1.2.0).*
+Macs with 8 GB.
 
 </details>
 

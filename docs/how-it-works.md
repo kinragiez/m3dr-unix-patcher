@@ -122,7 +122,7 @@ where the game never looked; the patcher removes both.) Nothing in the game fold
   doesn't set it, and Wine 11's winhttp otherwise gives up after 21 seconds (the patch before
   this fix did, so long videos failed the first time). The DLL starts the helper itself
   with the command stored in `HKCU\Software\Match3DRebornTV\HelperCommand` and waits up to
-  30 seconds for it to answer. Until patch 1.2.0 (not released yet) it waited 10, and on a Mac the
+  30 seconds for it to answer. Before patch 1.2.0 it waited 10, and on a Mac the
   helper's first start took 13, so the first TV link failed *(seen on a Mac)*. Files are cached in
   `~/.cache/match3d-reborn-tv/` for a day (4 GB at most).
 - **Picture** (`d3dbridge.c`). The DLL first tests, on a test device, whether a shared texture can
@@ -134,8 +134,8 @@ where the game never looked; the patcher removes both.) Nothing in the game fold
   aren't copied again. Only standard D3D11/DXGI calls are used. With DXVK 3.x the opening test
   might throw instead of failing, so stay on DXVK 2.6.2 until that's checked. DXVK-macOS (the Mac
   patcher) has no keyed mutex at all: there the DLL hooks the texture's `QueryInterface` and hands
-  out its own, whose calls only signal the bridge, and bridges every shared texture (patch 1.2.0,
-  not released yet).
+  out its own, whose calls only signal the bridge, and bridges every shared texture (since patch
+  1.2.0).
 - **Seeking** (`d3dbridge.c`). The DLL hooks Wine's media engine: a seek stops the media session
   and restarts it at the new position, and the player reports "seeking", then "seeked", as on
   Windows. A seek after the video ended plays on from the new position, and joining a room whose
@@ -202,7 +202,7 @@ keeps page-aligned copies of such DLLs (8 MB or more) in the folder the environm
 - The copies take about 850 MB of disk. `check` counts them and warns when the Lutris entry lacks
   the variable (`update` adds it); removing the patches deletes them.
 
-Patch 1.2.0, not released yet.
+Since patch 1.2.0.
 
 ## 7. Textures take more memory than a small Mac has
 
@@ -231,7 +231,7 @@ reads the environment variable `REBORN_TEXTURE_LIMIT`: `0` full size (the defaul
   avatars in a room it stayed about 1.6 GB at half and at quarter size, and the stutter remained
   *(tested on a Mac)*.
 
-Patch 1.2.0, not released yet.
+Since patch 1.2.0.
 
 ## What the patcher writes where
 
