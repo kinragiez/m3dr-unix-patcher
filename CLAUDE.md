@@ -129,6 +129,15 @@ The DLL fixes can only be fully tested in the game: start it from Lutris, then r
 `<prefix>/drive_c/users/$USER/Temp/rebornmf.log`) or run `./m3dr-patcher check`, which summarises
 that log.
 
+`check_deps` (what the game needs from the distribution) can be tested for other distributions
+without one: load the functions with `head -n $(( $(grep -n '^while \[ \$# -gt 0 \]; do' m3dr-patcher |
+cut -d: -f1) - 1 )) m3dr-patcher > lib.sh` and `source lib.sh` in a subshell, set `PM`
+(`apt-get`, `dnf`, `pacman`, ...), `LUTRIS_KIND=native`, `CMD=install`, `ASSUME_YES=1`, and put
+stand-ins first in `PATH`: `sudo`/`su` that only print, `ldconfig` that prints the real
+`ldconfig -p` minus some libraries, `gst-inspect-1.0` and `apt-cache policy` that know a fixed
+list. `M3DR_TEST_SYSROOT` points the graphics-card and Vulkan-driver lookups (`/sys/class/drm`,
+`/sys/module/nvidia`, the `icd.d` folders, `/etc/os-release`) at a fake root folder.
+
 The Mac patcher has a Linux test mode: `M3DR_TEST_LINUX=1` skips the macOS checks and
 `--wine-dir` takes a Linux Wine 11.23 instead of downloading the Mac build. Use a scratch `HOME`:
 
@@ -151,12 +160,11 @@ use a `PATH` without `ffmpeg` in it.
 
 | If you change | Also change |
 | --- | --- |
-| WASD pointer slots in `wasd.c` (`slots[]`) | `WASD_CALLS` in `tools/m3dr_tool.py` |
-| WASD host-check bytes in `wasd.c` (`host_patches[]`) | `HOST_CHECKS` in `tools/m3dr_tool.py` |
+| The WASD code patterns at the top of `wasd.c` (`MOVE_ANCHOR*`, `MOVE_LEN`, `move_code[]`, `slot_calls[]`, `FLAG_FN`, `STOP_HEAD`, `STOP_AFTER`) | `WASD_*` and `wasd_sites` in `tools/m3dr_tool.py` |
 | The videoApi byte pattern in `rebornmf.c` (`find_sites`) | `TV_SITE` in `tools/m3dr_tool.py` |
 | A log message in the DLL | the parser in `log_summary` in `tools/m3dr_tool.py` |
 | The CLSIDs in `rebornmf.c` | `HTTP_CLSID` / `FILE_CLSID` in `tools/m3dr_tool.py`; a replaced CLSID goes into `OLD_HTTP_CLSIDS` so installs and uninstalls remove it |
-| Wine version | `manifest.json`: `wine` (URL and SHA-256), `ntdll` (`wine_version`, source URL and SHA-256) and `mmdevapi` (`wine_version`); check that the diffs in `src/ntdll/` and `src/mmdevapi/follow-default-device.diff` still apply; the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
+| Wine version | `manifest.json`: `wine` (URL and SHA-256), `ntdll` (`wine_version`, source URL and SHA-256) and `mmdevapi` (`wine_version`); check that the diffs in `src/ntdll/` and `src/mmdevapi/follow-default-device.diff` still apply; `WINE_LIBS` and `WINE_LIB_PKGS` in `m3dr-patcher` (the Linux libraries the runner's `lib/wine/x86_64-unix/*.so` link to or load: `readelf -d`, `strings`); the version in `tools/build.sh`'s comment and in the docs; `MAC_WINE_*` in `macos/m3dr-patcher-macos` (the Mac Wine must be the same version as `ntdll.wine_version`) |
 | DXVK version | `manifest.json` (URL and SHA-256), and the docs that name the version. DXVK-macOS (`MAC_DXVK_*` in `macos/m3dr-patcher-macos`) is a separate build with its own version |
 | The ntdll change (`src/ntdll/`) | nothing else: the build reconfigures Wine and the manifest checksum follows. Test in game: without it the game freezes before its window appears |
 | The DLL copies' folder `C:/ProgramData/m3dr-dll-cache` | `ALIGNED_DIR` in `tools/m3dr_tool.py`, `WINE_ALIGNED_DLL_CACHE` in the Mac launcher (`write_launcher`), `check_prefix` and the uninstall in both patchers. The copies' names end in `-1-<DLL name>` (`aligned-dll-cache.diff`); the checks count `*-1-*.dll`, so a new name format must keep that or change them too. To measure the change, load the DLLs in a small program (`LoadLibraryEx` with `DONT_RESOLVE_DLL_REFERENCES`, then read every page) and compare `Anonymous` in `/proc/PID/smaps_rollup` with and without the variable |
@@ -172,7 +180,11 @@ use a `PATH` without `ffmpeg` in it.
 
 1. Find the new location in the new `Data/Runtime/native/Match3D.Native.dll`. Search for the old
    instruction bytes and their surroundings, and confirm with a disassembler (for example
-   `objdump -d` from MinGW binutils).
+   `objdump -d` from MinGW binutils). The WASD fix finds its code by byte patterns, so it only
+   breaks when that code itself changed: compare the new code (`objdump -d`) with the patterns at
+   the top of `wasd.c` and update them and `WASD_*` in `tools/m3dr_tool.py` together.
+   `src/rebornmf/tests/wasdtest.c` runs `wasd.c` against a `Match3D.Native.dll` under Wine (build
+   line at its top).
 2. Update the DLL source and `tools/m3dr_tool.py` together (table above).
 3. Build, install into a test prefix (`update --patch-dir build/m3dr-linux-patch`), and confirm in
    the game: `rebornmf.log` shows each fix applied, and the fix itself works (WASD in a room you

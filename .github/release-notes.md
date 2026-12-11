@@ -22,21 +22,18 @@ added to the Mac, and nothing changes before you click **Set up**. Later, the ap
 
 ## What's new
 
-- **Mac: TVs show their picture.** Before, they played sound only. The Mac's graphics layer
-  lacks a feature the game uses to pass video frames along; the patch now passes them itself.
-- **Mac: the app "Match3D Reborn" starts the game.** Before, it opened nothing.
-- **Mac: the setup asks in Mac windows**, and the new app **Match3D Reborn Setup** checks,
-  updates and removes the setup without Terminal.
-- **Mac: the sound follows your headphones** when you plug them in or connect them while the
-  game runs, and goes back to the speakers when you take them off.
-- **Mac with 8 GB: textures load at half size** to save memory. It shrinks the room's textures,
-  not avatars'. `REBORN_TEXTURE_LIMIT` sets the size (on Linux too).
-- **Less memory:** Wine used to load the game's biggest files completely into memory, about 1 GB
-  for the game and its launcher. The patched `ntdll.dll` now uses copies of them on disk (about
-  850 MB, in the game's Wine prefix) that the system can leave on disk when they aren't needed.
-- **TVs:** the first TV link no longer fails while the download helper is still starting.
-- **Both patchers keep themselves up to date:** every run first checks this release page for a
-  newer patcher and, if there is one, replaces itself and starts again.
+- **WASD works again in rooms you host.** Two game updates this month moved the game code the
+  fix needs, so the fix switched itself off. It now finds that code by itself when the game
+  starts, so updates that only move it around no longer break it.
+- **Linux: more distributions covered.** The patcher now also checks the Linux libraries Wine
+  needs (window, fonts, secure downloads, sound) and that each graphics card has a Vulkan
+  driver, and installs what's missing with your distribution's package names.
+  - **Arch:** installs the libraries Arch's Wine leaves optional, and says to update the system
+    first when `pacman` can't download a package.
+  - **Fedora:** recognises Fedora's own H.264 video codec (openh264), and mentions RPM Fusion
+    only when video codecs are really missing.
+  - **Debian:** suggests the Lutris Flatpak when Debian's Lutris package isn't available, and
+    asks for the root password when `sudo` isn't set up.
 
 See the [README](https://github.com/kinragiez/m3dr-unix-patcher#readme) for details.
 

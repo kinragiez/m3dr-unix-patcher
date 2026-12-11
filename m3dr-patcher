@@ -11,11 +11,12 @@
 
 set -uo pipefail
 
-PATCHER_VERSION="1.2.0"
+PATCHER_VERSION="1.2.1"
 REPO="kinragiez/m3dr-unix-patcher"
 SITE="https://match3d.top/download"
 ISSUES="https://github.com/$REPO/issues"
 LATEST="${M3DR_LATEST_URL:-https://github.com/$REPO/releases/latest/download}"  # the variable: tests only
+SYSROOT="${M3DR_TEST_SYSROOT:-}"  # tests only: a folder that stands in for / when looking at /sys and Vulkan drivers
 BUNDLE="m3dr-linux-patch.tar.gz"
 GAME_EXE="Match3D Reborn.exe"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -162,11 +163,30 @@ for k in sys.argv[2].split("."): v = v[k]
 print(v)' "$1" "$2"
 }
 
-run_root() {  # run_root CMD...: shows the command, asks, runs it with sudo
+in_admin_group() {  # the user may use sudo (Debian/Ubuntu: sudo, Fedora/Arch: wheel)
+    local g
+    for g in $(id -Gn 2>/dev/null); do case "$g" in sudo|wheel|admin) return 0 ;; esac; done
+    return 1
+}
+
+# run_root CMD...: shows the command, asks, runs it as root: with sudo, or with
+# su (the root password) where sudo isn't set up for this user, as on a Debian
+# installed with a root password. Returns 3 when the user says no.
+run_root() {
     local cmd=("$@")
-    [ "$(id -u)" = 0 ] || { have sudo && cmd=(sudo "$@") || { warn "run this as root: $*"; return 1; }; }
-    say "  Command: ${cmd[*]}"
-    ask "  Run it now?" y || return 1
+    if [ "$(id -u)" = 0 ]; then
+        say "  Command: ${cmd[*]}"
+    elif have sudo && { in_admin_group || ! have su; }; then
+        cmd=(sudo "$@")
+        say "  Command: ${cmd[*]}"
+    elif have su; then
+        cmd=(su - root -c "$(printf '%q ' "$@")")
+        say "  Command (as root): $*"
+        info "sudo isn't set up for you, so this uses su: enter the root (administrator) password"
+    else
+        warn "run this as root: $*"; return 1
+    fi
+    ask "  Run it now?" y || return 3
     "${cmd[@]}"
 }
 
@@ -220,18 +240,75 @@ pkgs() {
         eopkg:vulkan) echo vulkan ;;
         eopkg:tools) echo curl xz tar ;;
         eopkg:lutris) echo lutris ;;
+        # Vulkan drivers per graphics card (vk-nvidia: NVIDIA's own driver;
+        # vk-nouveau: Mesa's driver for NVIDIA cards without it)
+        apt-get:vk-amd | apt-get:vk-intel | apt-get:vk-nouveau) echo mesa-vulkan-drivers ;;
+        dnf:vk-amd | dnf:vk-intel | dnf:vk-nouveau) echo mesa-vulkan-drivers ;;
+        pacman:vk-amd) echo vulkan-radeon ;;
+        pacman:vk-intel) echo vulkan-intel ;;
+        pacman:vk-nouveau) echo vulkan-nouveau ;;
+        pacman:vk-nvidia) echo nvidia-utils ;;
+        zypper:vk-amd) echo libvulkan_radeon ;;
+        zypper:vk-intel) echo libvulkan_intel ;;
+        zypper:vk-nouveau) echo libvulkan_nouveau ;;
+        xbps-install:vk-amd) echo mesa-vulkan-radeon ;;
+        xbps-install:vk-intel) echo mesa-vulkan-intel ;;
+        xbps-install:vk-nouveau) echo mesa-vulkan-nouveau ;;
+        *:lib:*) lib_pkg "${1#lib:}" ;;
+    esac
+}
+
+# Linux libraries the Wine runner loads from the system, and their packages:
+# SONAME, then apt, dnf, pacman, zypper, xbps, eopkg. "a|b": the first one the
+# package manager has (Debian 13 and Ubuntu 24.04 renamed some to ...t64).
+WINE_LIB_PKGS="
+libX11.so.6 libx11-6 libX11 libx11 libX11-6 libX11 libx11
+libXext.so.6 libxext6 libXext libxext libXext6 libXext libxext
+libXrender.so.1 libxrender1 libXrender libxrender libXrender1 libXrender libxrender
+libXrandr.so.2 libxrandr2 libXrandr libxrandr libXrandr2 libXrandr libxrandr
+libXi.so.6 libxi6 libXi libxi libXi6 libXi libxi
+libXcursor.so.1 libxcursor1 libXcursor libxcursor libXcursor1 libXcursor libxcursor
+libXfixes.so.3 libxfixes3 libXfixes libxfixes libXfixes3 libXfixes libxfixes
+libfreetype.so.6 libfreetype6 freetype freetype2 libfreetype6 freetype freetype2
+libfontconfig.so.1 libfontconfig1 fontconfig fontconfig libfontconfig1 fontconfig fontconfig
+libgnutls.so.30 libgnutls30t64|libgnutls30 gnutls gnutls libgnutls30 gnutls libgnutls
+libpulse.so.0 libpulse0 pulseaudio-libs libpulse libpulse0 libpulseaudio pulseaudio
+libasound.so.2 libasound2t64|libasound2 alsa-lib alsa-lib libasound2 alsa-lib alsa-lib
+"
+
+lib_pkg() {  # lib_pkg SONAME: the package that has this library here
+    local col line alt
+    case "$PM" in
+        apt-get) col=2 ;; dnf) col=3 ;; pacman) col=4 ;; zypper) col=5 ;; xbps-install) col=6 ;; eopkg) col=7 ;;
+        *) return 0 ;;
+    esac
+    line="$(printf '%s\n' "$WINE_LIB_PKGS" | awk -v s="$1" -v c="$col" '$1 == s { print $c }')"
+    [ -n "$line" ] || return 0
+    for alt in ${line//|/ }; do pm_available "$alt" && { printf '%s\n' "$alt"; return 0; }; done
+    printf '%s\n' "${line%%|*}"
+}
+
+pm_available() {  # pm_available PKG: the package manager can install it (only apt is asked)
+    case "$PM" in
+        apt-get) apt-cache policy "$1" 2>/dev/null | grep -E 'Candidate: [^( ]' >/dev/null ;;
+        *) return 0 ;;
     esac
 }
 
 pm_install() {  # pm_install PKG...
     [ $# -gt 0 ] || return 0
+    local y=() rc=0
     case "$PM" in
         apt-get) run_root sh -c "apt-get update && apt-get install -y $*" ;;
         dnf) run_root dnf install -y "$@" ;;
-        pacman) run_root pacman -S --needed "$@" ;;
-        zypper) run_root zypper install "$@" ;;
-        xbps-install) run_root xbps-install -S "$@" ;;
-        eopkg) run_root eopkg install "$@" ;;
+        pacman)
+            [ "$ASSUME_YES" = 1 ] && y=(--noconfirm)
+            run_root pacman -S --needed ${y[@]+"${y[@]}"} "$@" || rc=$?
+            [ "$rc" = 0 ] || [ "$rc" = 3 ] || info "if pacman couldn't find or download a package, update the system first (sudo pacman -Syu), then run the patcher again"
+            return "$rc" ;;
+        zypper) [ "$ASSUME_YES" = 1 ] && y=(--non-interactive); run_root zypper ${y[@]+"${y[@]}"} install "$@" ;;
+        xbps-install) [ "$ASSUME_YES" = 1 ] && y=(-y); run_root xbps-install -S ${y[@]+"${y[@]}"} "$@" ;;
+        eopkg) [ "$ASSUME_YES" = 1 ] && y=(-y); run_root eopkg install ${y[@]+"${y[@]}"} "$@" ;;
         *) warn "install these with your package manager: $*"; return 1 ;;
     esac
 }
@@ -499,7 +576,12 @@ install_lutris() {
     say "  Lutris isn't installed. It runs Windows games on Linux and keeps the"
     say "  game's settings; the patcher sets Match3D Reborn up in it."
     local opts=() pick
-    if [ "$PM" != immutable ] && [ "$PM" != unknown ]; then opts+=("Install it with your package manager ($PM)"); fi
+    if [ "$PM" = apt-get ] && ! pm_available lutris; then
+        # Debian has Lutris in "contrib", which a default install doesn't enable
+        info "your package sources don't have Lutris (on Debian it's in the \"contrib\" section, which is off by default), so Flathub is suggested"
+    elif [ "$PM" != immutable ] && [ "$PM" != unknown ]; then
+        opts+=("Install it with your package manager ($PM)")
+    fi
     opts+=("Install it from Flathub (Flatpak)" "I'll install it myself (opens https://lutris.net/downloads/)")
     pick="$(choose "  Choose" 1 "${opts[@]}")"
     case "${opts[$((pick - 1))]}" in
@@ -564,51 +646,183 @@ gst_has() {  # gst_has PLUGIN_FILE...: true when any of them exists
     for d in "${GST_DIRS[@]}"; do for f in "$@"; do [ -e "$d/$f" ] && return 0; done; done
     return 1
 }
+gst_element() {  # gst_element NAME...: GStreamer has one of these elements
+    local e
+    for e in "$@"; do gst-inspect-1.0 "$e" >/dev/null 2>&1 && return 0; done
+    return 1
+}
+
+# The Wine runner (a Kron4ek build) uses the system's Linux libraries; distro
+# Wine packages normally bring them along. Groups: "what breaks:SONAME...",
+# "a|b" = either one will do.
+WINE_LIBS=(
+    "game window:libX11.so.6 libXext.so.6 libXrender.so.1 libXrandr.so.2 libXi.so.6 libXcursor.so.1 libXfixes.so.3"
+    "text:libfreetype.so.6 libfontconfig.so.1"
+    "secure downloads in the launcher:libgnutls.so.30"
+    "sound:libpulse.so.0|libasound.so.2"
+)
+LIBS64=""
+lib64_has() {  # lib64_has SONAME: a 64-bit copy is installed
+    [ -n "$LIBS64" ] || LIBS64="$(ldconfig_list | grep 'x86-64' || true)"
+    if [ -n "$LIBS64" ]; then [[ "$LIBS64" == *[[:space:]]"$1 ("* ]]; return; fi
+    any_file /usr/lib/x86_64-linux-gnu/"$1" /lib/x86_64-linux-gnu/"$1" /usr/lib64/"$1"
+}
+
+VK_ICD_DIRS=(/usr/share/vulkan/icd.d /etc/vulkan/icd.d /usr/local/share/vulkan/icd.d /run/opengl-driver/share/vulkan/icd.d)
+vk_icd() {  # vk_icd PATTERN...: an installed Vulkan driver's file matches one
+    local d p
+    for d in "${VK_ICD_DIRS[@]}"; do for p in "$@"; do any_file "$SYSROOT$d"/$p && return 0; done; done
+    return 1
+}
+gpu_vendors() {  # the PCI vendor ids of the graphics cards (0x1002 ...), one per line
+    local d
+    for d in "$SYSROOT"/sys/class/drm/card*; do
+        [[ "${d##*/}" =~ ^card[0-9]+$ ]] || continue
+        [ -r "$d/device/vendor" ] && cat "$d/device/vendor"
+    done 2>/dev/null | sort -u
+}
+os_id() { ( . "$SYSROOT/etc/os-release" 2>/dev/null; printf '%s\n' "${ID:-}" ); }
+
+join_by() {  # join_by SEPARATOR WORD...
+    local sep="$1" out="" w
+    shift
+    for w in "$@"; do out="${out:+$out$sep}$w"; done
+    printf '%s' "$out"
+}
+
+pm_hint() {  # pm_hint PKG...: the command that installs them
+    local cmd
+    case "$PM" in
+        apt-get) cmd="apt-get install $*" ;;
+        dnf) cmd="dnf install $*" ;;
+        pacman) cmd="pacman -S --needed $*" ;;
+        zypper) cmd="zypper install $*" ;;
+        xbps-install) cmd="xbps-install -S $*" ;;
+        eopkg) cmd="eopkg install $*" ;;
+        *) say "$*"; return ;;
+    esac
+    if [ "$(id -u)" = 0 ]; then say "$cmd"
+    elif have sudo && { in_admin_group || ! have su; }; then say "sudo $cmd"
+    else say "su - root -c \"$cmd\""; fi
+}
 
 check_deps() {
     step "Checking what the game needs"
-    local missing=() fix=()
-    have python3 && ok "python3 (patcher, TV download helper)" || { bad "python3 is missing"; missing+=(python3); }
+    # missing: items for pkgs(); fixable: the bad() lines that installing them fixes
+    local missing=() fix=() fixable=0
+    have python3 && ok "python3 (patcher, TV download helper)" || { bad "python3 is missing"; missing+=(python3); fixable=$((fixable + 1)); }
     if have ffmpeg; then ok "ffmpeg (TV download helper)"
-    else bad "ffmpeg is missing: TVs won't play links"; missing+=(ffmpeg); fi
+    else bad "ffmpeg is missing: TVs won't play links"; missing+=(ffmpeg); fixable=$((fixable + 1)); fi
     if [ "$LUTRIS_KIND" = flatpak ]; then
-        ok "GStreamer and Vulkan come with the Lutris Flatpak"
+        ok "Wine's libraries, GStreamer and Vulkan come with the Lutris Flatpak"
     else
         local gst_missing=()
         # What Wine's winegstreamer needs to play the game's MP4 (H.264/AAC)
-        # videos: decodebin + appsink (base), the MP4 demuxer (good) and a
-        # decoder (libav, or openh264 on distros without libav).
+        # videos: decodebin + appsink (base), the MP4 demuxer (good) and
+        # decoders. Fedora's libav has no H.264 decoder (openh264 has), so ask
+        # GStreamer itself when its tool is installed.
         gst_has libgstplayback.so && gst_has libgstapp.so && gst_has libgsttypefindfunctions.so \
             && gst_has libgstvideoconvertscale.so libgstvideoconvert.so || gst_missing+=("base")
         gst_has libgstisomp4.so || gst_missing+=("good")
-        gst_has libgstlibav.so libgstopenh264.so || gst_missing+=("H.264 decoder: libav or openh264")
+        if have gst-inspect-1.0; then
+            gst_element avdec_h264 openh264dec || gst_missing+=("H.264 decoder: libav or openh264")
+            gst_element avdec_aac fdkaacdec faad || gst_missing+=("AAC decoder: libav")
+        else
+            gst_has libgstlibav.so libgstopenh264.so || gst_missing+=("H.264 decoder: libav or openh264")
+        fi
         if [ ${#gst_missing[@]} = 0 ]; then ok "GStreamer plugins for MP4 video (login video, TVs)"
-        else bad "GStreamer plugins missing (${gst_missing[*]}): videos stay black"; missing+=(gstreamer); fi
+        else bad "GStreamer plugins missing (${gst_missing[*]}): videos stay black"; missing+=(gstreamer); fixable=$((fixable + 1)); fi
+
+        local group lib alt found libs_missing=() breaks=()
+        for group in "${WINE_LIBS[@]}"; do
+            found=1
+            for lib in ${group#*:}; do
+                local any=0
+                for alt in ${lib//|/ }; do lib64_has "$alt" && { any=1; break; }; done
+                [ "$any" = 1 ] || { found=0; libs_missing+=("${lib%%|*}"); missing+=("lib:${lib%%|*}"); }
+            done
+            [ "$found" = 1 ] || breaks+=("${group%%:*}")
+        done
+        if [ ${#libs_missing[@]} = 0 ]; then ok "Wine's Linux libraries (window, text, secure downloads, sound)"
+        else
+            bad "Wine's Linux libraries are missing ($(join_by ", " "${libs_missing[@]}")): no $(join_by ", no " "${breaks[@]}")"
+            fixable=$((fixable + 1))
+        fi
+
         if any_file /usr/lib*/libvulkan.so.1 /usr/lib/*/libvulkan.so.1 \
             || { have_ldconfig && ldconfig_list | grep 'libvulkan\.so\.1' >/dev/null; }; then
-            if any_file /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json /run/opengl-driver/share/vulkan/icd.d/*.json; then
-                ok "Vulkan (DXVK draws the game with it)"
-            else
-                bad "no Vulkan GPU driver found: install Mesa's Vulkan drivers (AMD/Intel) or the NVIDIA driver"
-            fi
-        else bad "the Vulkan loader (libvulkan.so.1) is missing"; missing+=(vulkan); fi
+            ok "Vulkan loader (DXVK draws the game with Vulkan)"
+        else bad "the Vulkan loader (libvulkan.so.1) is missing"; missing+=(vulkan); fixable=$((fixable + 1)); fi
+        check_vulkan_driver
     fi
-    have tar && have xz && ok "tar and xz" || { bad "tar or xz is missing"; missing+=(tools); }
+    have tar && have xz && ok "tar and xz" || { bad "tar or xz is missing"; missing+=(tools); fixable=$((fixable + 1)); }
     have curl || have wget || warn "neither curl nor wget is installed; downloads use Python instead"
     [ ${#missing[@]} = 0 ] && return 0
-    local m
-    for m in "${missing[@]}"; do fix+=($(pkgs "$m")); done
+    local m p seen=" "
+    for m in "${missing[@]}"; do
+        for p in $(pkgs "$m"); do case "$seen" in *" $p "*) ;; *) fix+=("$p"); seen="$seen$p " ;; esac; done
+    done
     if [ ${#fix[@]} -gt 0 ] && [ "$CMD" != check ]; then
         say "  Missing packages for this system: ${fix[*]}"
-        [ "$PM" = dnf ] && info "Fedora: full H.264/AAC support may need RPM Fusion (ffmpeg, gstreamer1-libav)"
+        case " ${missing[*]} " in
+            *" gstreamer "* | *" ffmpeg "*) [ "$PM" = dnf ] && info "Fedora: full H.264/AAC support may need RPM Fusion (ffmpeg, gstreamer1-libav)" ;;
+        esac
         if pm_install "${fix[@]}"; then
-            PROBLEMS=$((PROBLEMS - ${#missing[@]})); [ "$PROBLEMS" -ge 0 ] || PROBLEMS=0
+            PROBLEMS=$((PROBLEMS - fixable)); [ "$PROBLEMS" -ge 0 ] || PROBLEMS=0
             ok "installed: ${fix[*]}"
         fi
     elif [ ${#fix[@]} -gt 0 ]; then
-        info "install them with: $PM ${fix[*]}  (or run: m3dr-patcher update)"
+        info "install them with: $(pm_hint "${fix[@]}")  (or run: m3dr-patcher update)"
     else
         info "install the missing parts with your package manager (names differ per distro)"
+    fi
+}
+
+# Adds the Vulkan driver each graphics card needs to "missing" (check_deps's).
+# One card with a driver is enough to play; a card without one is a warning.
+check_vulkan_driver() {
+    local vendors v name item pat pats have_one=0 lacking=() items=() nvidia_own=0
+    vendors="$(gpu_vendors)"
+    for v in $vendors; do
+        case "$v" in
+            0x1002) name=AMD item=vk-amd pat="radeon_icd*.json amd_icd*.json amd_pro_icd*.json" ;;
+            0x8086) name=Intel item=vk-intel pat="intel_icd*.json intel_hasvk_icd*.json" ;;
+            0x10de)
+                name=NVIDIA
+                if [ -d "$SYSROOT/sys/module/nvidia" ]; then item=vk-nvidia pat="nvidia_icd*.json" nvidia_own=1
+                else item=vk-nouveau pat="nouveau_icd*.json nvidia_icd*.json"; fi ;;
+            *) continue ;;
+        esac
+        read -r -a pats <<< "$pat"  # split without globbing here; vk_icd globs them in each folder
+        if vk_icd "${pats[@]}"; then have_one=1; else lacking+=("$name"); items+=("$item"); fi
+    done
+    if [ ${#lacking[@]} = 0 ]; then
+        if [ "$have_one" = 1 ] || vk_icd '*.json'; then ok "Vulkan driver for your graphics card"
+        else bad "no Vulkan GPU driver found: install Mesa's Vulkan drivers (AMD/Intel) or the NVIDIA driver"; fi
+        return 0
+    fi
+    local cards pkgs_needed=() it p all_have=1
+    cards="$(join_by " and " "${lacking[@]}")"
+    for it in "${items[@]}"; do
+        p="$(pkgs "$it")"
+        [ -n "$p" ] || all_have=0
+        pkgs_needed+=($p)
+    done
+    if [ "$have_one" = 1 ]; then
+        warn "no Vulkan driver for your $cards graphics; the game uses your other graphics card"
+        [ ${#pkgs_needed[@]} = 0 ] || info "to add it: $(pm_hint "${pkgs_needed[@]}")"
+        return 0
+    fi
+    bad "no Vulkan driver for your $cards graphics: the game can't start without one"
+    missing+=("${items[@]}")
+    [ "$all_have" = 0 ] || fixable=$((fixable + 1))  # installing packages fixes it
+    if [ "$nvidia_own" = 1 ] && [ -z "$(pkgs vk-nvidia)" ]; then
+        case "$(os_id)" in
+            debian) info "NVIDIA's driver is installed without its Vulkan part: install nvidia-vulkan-icd (from Debian's non-free section)" ;;
+            ubuntu|linuxmint|pop|zorin) info "NVIDIA's driver is installed without its Vulkan part: reinstall it from \"Additional Drivers\"" ;;
+            fedora|nobara) info "NVIDIA's driver is installed without its Vulkan part: reinstall RPM Fusion's NVIDIA driver (akmod-nvidia)" ;;
+            *) info "NVIDIA's driver is installed without its Vulkan part: reinstall it, Vulkan included" ;;
+        esac
     fi
 }
 

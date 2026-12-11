@@ -168,8 +168,9 @@ you want.
    checks its SHA-256.
 2. Finds Lutris (native or Flatpak). If neither is installed, it offers to install it with your
    package manager or from Flathub, or to let you install it yourself.
-3. Checks for `python3`, `ffmpeg`, the GStreamer plugins for MP4 video, the Vulkan loader and a
-   Vulkan driver, and offers to install what's missing.
+3. Checks for `python3`, `ffmpeg`, the GStreamer plugins for MP4 video, the Linux libraries
+   Wine loads (window, fonts, secure downloads, sound), the Vulkan loader and a Vulkan driver
+   for each graphics card, and offers to install what's missing.
 4. Installs Kron4ek's `wine-11.23-amd64` into Lutris's Wine runners as `wine-11.23-amd64-m3dr`
    (checksum-pinned) and replaces its `ntdll.dll` with the patch's, which can skip one DLL's TLS
    callbacks and maps the game's big DLLs from page-aligned copies (less memory). DXVK 2.6.2 goes
@@ -191,13 +192,20 @@ install.
 
 | Distribution | Package manager | Notes |
 | --- | --- | --- |
-| Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin | `apt` | Tested on Ubuntu 26.10 |
-| Fedora, Nobara | `dnf` | Full H.264/AAC video may need [RPM Fusion](https://rpmfusion.org/Configuration) (`ffmpeg`, `gstreamer1-libav`) |
-| Arch, Manjaro, EndeavourOS, CachyOS | `pacman` | |
+| Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin | `apt` | Tested on Ubuntu 26.10. Debian has Lutris in its `contrib` section, which is off by default: the patcher then suggests the Lutris Flatpak. Without `sudo` (Debian installed with a root password), it asks for the root password instead |
+| Fedora, Nobara | `dnf` | H.264 video comes from `gstreamer1-plugin-openh264` (Cisco's repository, on by default). Full H.264/AAC video may need [RPM Fusion](https://rpmfusion.org/Configuration) (`ffmpeg`, `gstreamer1-libav`). NVIDIA cards: RPM Fusion's driver |
+| Arch, Manjaro, EndeavourOS, CachyOS | `pacman` | If `pacman` can't download a package, update the system first (`sudo pacman -Syu`) |
 | openSUSE | `zypper` | Codecs may need the Packman repository |
 | Void | `xbps` | |
 | Solus | `eopkg` | |
 | Fedora Silverblue/Kinoite, Bazzite, SteamOS (Steam Deck) | none (immutable) | Uses the Lutris Flatpak. TVs need `python3` and `ffmpeg` on the host |
+
+The Wine build the patcher installs uses Linux libraries from your system (for the window, fonts,
+secure downloads and sound), as your distribution's own Wine package would. Most desktops have
+them; the patcher installs the ones that are missing. For each graphics card without a Vulkan
+driver it installs Mesa's (on Arch `vulkan-radeon`, `vulkan-intel` or `vulkan-nouveau`). NVIDIA's
+own driver it leaves to you, as it differs per distribution; only on Arch it adds the Vulkan part
+(`nvidia-utils`) when that's missing.
 
 The Flatpak Lutris works too (`--lutris flatpak`), but it hasn't been tested as much as the
 native one.
