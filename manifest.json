@@ -26,9 +26,9 @@
   },
   "tested_runtime": [
     {
-      "release": "reborn-2026.12.04.297",
-      "native_sha256": "d639b58b179012884e76f16c589dad6ce6e9e0b04debdbfbe591fe99a3b2453a",
-      "tested_on": "2026-12-05"
+      "release": "reborn-2026.12.11.301",
+      "native_sha256": "ed3f7b20bcfecfd8dc51235435b20cc4c00700108f38654171827b0b4876c3b0",
+      "tested_on": "2026-12-11"
     }
   ]
 }

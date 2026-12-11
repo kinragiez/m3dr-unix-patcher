@@ -164,8 +164,12 @@ Two separate problems, both fixed in `wasd.c`:
   `REBORN_WASD_HOSTFIX=0` in the environment (Lutris: Configure > System options > Environment
   variables).
 
-All addresses are for one runtime build and are checked against the code first. After a runtime
-update that moves them, the DLL logs "runtime build differs" and does nothing.
+The DLL finds this code by its bytes when the game starts, not at fixed addresses: game updates
+have moved it and the pointers around without changing the code (builds `.298` and `.301` each
+moved the data section). The byte patterns at the top of `wasd.c` leave out only the addresses
+that move; everything else must match, so after an update that changes the code itself the DLL
+logs "runtime build differs" and does nothing. `m3dr-patcher check` searches with the same
+patterns (`WASD_*` in `tools/m3dr_tool.py`).
 
 ## 6. Wine holds a private copy of every big DLL
 
@@ -261,8 +265,8 @@ everything the DLL patches, without starting the game:
 - the release ID and the SHA-256 of `Match3D.Native.dll`, compared with the builds listed under
   `tested_runtime` in `manifest.json`;
 - the two `videoApi = WinRT` instructions (the same byte pattern the DLL uses);
-- the five Unity function pointers the WASD fix wraps, and the call sites that use them;
-- the bytes of the two host checks the WASD fix skips.
+- the WASD movement code, the five Unity function pointers it calls and the two host checks the
+  WASD fix skips, searched for with the same byte patterns the DLL uses.
 
 On a Mac it also looks at the app, the launcher and the private Python and ffmpeg.
 

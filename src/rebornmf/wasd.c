@@ -1,8 +1,9 @@
 /*
  * Reborn's WASD movement under Wine: diagnostics and a fix for stuck keys.
  *
- * Match3D.Native.dll moves the avatar in one function (+0x76640) that runs
- * every frame while the WASD setting is on. It reads the four movement keys
+ * Match3D.Native.dll moves the avatar in one function (+0x76640 in game
+ * build reborn-2026.12.11.301) that runs every frame while the WASD setting
+ * is on. It reads the four movement keys
  * with Unity's Input.GetKey and gives up when:
  *  - Ctrl or Alt (left or right) is held, by Unity's account;
  *  - the free-fly camera, the home editor or a non-walking avatar is active;
@@ -28,39 +29,81 @@
  * skipped (skip_host_check). Set REBORN_WASD_HOSTFIX=0 in the environment to
  * keep them.
  *
- * All addresses are for one runtime build. Each one is checked against the
- * instruction that uses it, so after a runtime update this does nothing.
+ * Nothing here is at a fixed address. Game updates move this code and the
+ * pointers around without changing the code itself (builds .298 and .301
+ * moved the .data section each time), so the code is found by its bytes:
+ * the patterns below. "??" stands for an address that moves with the code or
+ * the data; every other byte must match. If the code itself changes, nothing
+ * matches and this does nothing. tools/m3dr_tool.py (WASD_*) runs the same
+ * search for "m3dr-patcher check": keep the patterns the same in both.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string.h>
 #include "rebornmf.h"
 
-/* Match3D.Native.dll RVAs */
-#define MOVE_START 0x76640  /* the WASD movement function */
-#define MOVE_END   0x76ec8
-#define GA_BASE_PTR 0x1d00f70  /* pointer to the variable holding GameAssembly's base */
-
-/* GameAssembly RVAs of the IL2CPP class variables the movement function checks */
+/* GameAssembly RVAs of the IL2CPP class variables the movement function checks.
+   GameAssembly.dll has stayed the same; the patterns below contain the login
+   class's (b9 e0 f1 63 06 = mov ecx,0x663f1e0). */
 #define GA_WALK_CLASS    0x65a45c8  /* static field 0: the local avatar ("walk") */
 #define GA_FLAG_CLASS    0x663f1e0  /* "login": static byte +0x89 must be set (0 while hosting) */
 #define GA_FREEFLY_CLASS 0x663bab8  /* static field +8: the free-fly camera */
 
+/* The movement function, found by its login check (MOVE_ANCHOR from its
+ * start), which must occur once in the code. Then all of move_code must
+ * match. Calls returning into [start, start + MOVE_LEN) count as its own. */
+#define MOVE_ANCHOR 0x188
+#define MOVE_ANCHOR_CODE "38 98 89 00 00 00 0f 84 d3 06 00 00"  /* cmp [rax+0x89],bl; je <leave> */
+#define MOVE_LEN    0x888
+static const struct { DWORD off; const char *code; } move_code[] =
+{
+    { 0x000, "40 55 48 8d ac 24 70 fe ff ff 48 81 ec 90 02 00 00" },  /* push rbp; lea rbp,[rsp-0x190]; sub rsp,0x290 */
+    { 0x08a, "4c 8d 3d ?? ?? ?? ?? 42 8b 4c 3f 08 ff 15" },           /* lea r15,[keys]; mov ecx,[rdi+r15+8]; call [Input.GetKey] */
+    { 0x159, "b9 e0 f1 63 06 e8" },                                   /* mov ecx,<login class>; call */
+    { MOVE_ANCHOR, MOVE_ANCHOR_CODE },
+};
+
 enum slot_id { SLOT_GETKEY, SLOT_CAMERA_MAIN, SLOT_ES_CURRENT, SLOT_TMP_FOCUSED, SLOT_UI_FOCUSED, SLOT_COUNT };
 
+/* The runtime's pointers to the Unity functions, in its .data section. The
+ * movement function calls each one with "call [rip+x]" at call; the slots
+ * lie at these offsets from Input.GetKey's (the runtime keeps one table). */
 static const struct
 {
-    DWORD slot;     /* function pointer in .data */
-    DWORD call;     /* a "call [rip+x]" in the movement function that uses it */
+    DWORD call;     /* offset of the call in the movement function */
+    DWORD slot;     /* offset of the pointer from Input.GetKey's */
     const char *name;
-} slots[SLOT_COUNT] =
+} slot_calls[SLOT_COUNT] =
 {
-    { 0x1d41698, 0x766d6, "Input.GetKey" },
-    { 0x1d416b0, 0x76997, "Camera.main" },
-    { 0x1d416c8, 0x76893, "EventSystem.current" },
-    { 0x1d416d8, 0x768e6, "TMP_InputField.isFocused" },
-    { 0x1d416e0, 0x76919, "InputField.isFocused" },
+    { 0x096, 0x00, "Input.GetKey" },
+    { 0x357, 0x18, "Camera.main" },
+    { 0x253, 0x30, "EventSystem.current" },
+    { 0x2a6, 0x40, "TMP_InputField.isFocused" },
+    { 0x2d9, 0x48, "InputField.isFocused" },
 };
+
+/* The function that tells whether the login flag is set (+0x75ce0 in .301).
+   Must occur once. */
+#define FLAG_FN "48 83 ec 28 b9 e0 f1 63 06 e8 ?? ?? ?? ?? 48 8b 08 48 85 c9 74 21 f6 c1 01 75 1c " \
+                "48 8b 81 b8 00 00 00 48 85 c0 74 10 80 b8 89 00 00 00 00 74 07 b0 01 48 83 c4 28 c3 " \
+                "32 c0 48 83 c4 28 c3"
+/* Its only call followed by STOP_AFTER, in the function that stops the
+   avatar when the keys are released (+0x74bb0 in .301), which starts with
+   STOP_HEAD right before the call. */
+#define STOP_HEAD "40 53 48 83 ec 40 48 8b 02 48 8b da 48 8b 08 48 85 c9 0f 84 f1 00 00 00 " \
+                  "48 89 74 24 50 48 8b 71 20 48 89 7c 24 58 48 8b 79 28 48 8b ce e8 ?? ?? ?? ?? " \
+                  "84 c0 0f 84 a9 00 00 00 48 8b cf e8 ?? ?? ?? ?? 84 c0 0f 84 99 00 00 00"
+#define STOP_AFTER "84 c0 0f 84 8c 00 00 00"
+/* The runtime's GameAssembly address helper, which the movement function calls
+   right after "mov ecx,<login class>" (move_code at 0x159). Its second load
+   reads the pointer to the variable holding GameAssembly's base, which only
+   the diagnostics use (find_ga_base; check doesn't look for it). */
+#define GA_HELPER "48 8b 05 ?? ?? ?? ?? 48 85 c0 74 0a 48 8b 15 ?? ?? ?? ?? 48 ff e0"
+
+/* Found in the loaded DLL by find_code(). */
+static DWORD move_start;         /* the movement function */
+static DWORD slot_rva[SLOT_COUNT];
+static DWORD ga_base_ptr;        /* 0: not found, the diagnostics go without */
 
 typedef unsigned char (*getkey_fn)(int key, void *method);
 typedef void *(*static_obj_fn)(void *method);
@@ -87,7 +130,7 @@ static BOOL from_move(void *ret)
 #ifdef WASD_TEST_ALL_CALLERS
     return TRUE;
 #endif
-    return (BYTE *)ret >= base + MOVE_START && (BYTE *)ret < base + MOVE_END;
+    return (BYTE *)ret >= base + move_start && (BYTE *)ret < base + move_start + MOVE_LEN;
 }
 
 static BOOL wine_down(int vk)
@@ -229,7 +272,7 @@ static ULONG_PTR class_statics(ULONG_PTR ga, DWORD class_var, char *name, int si
    first one marked "STOP" is where it gives up. */
 static void describe_checks(char *out)
 {
-    ULONG_PTR ga = rdp(rdp((ULONG_PTR)base + GA_BASE_PTR)), statics, player = 0, str, ff = 0;
+    ULONG_PTR ga = ga_base_ptr ? rdp(rdp((ULONG_PTR)base + ga_base_ptr)) : 0, statics, player = 0, str, ff = 0;
     char cname[64], pname[96], ffname[96], mode[80] = "";
     BYTE flag = 0, p70 = 0, ff30 = 0, ff40 = 0;
     int len = 0;
@@ -292,45 +335,181 @@ static void describe_checks(char *out)
               ffname[0] ? ffname : "none", ff30, ff40);
 }
 
+/* ---------- finding the code (patterns at the top of this file) ---------- */
+
+static int hexval(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 0;
+}
+
+/* The number of bytes in a pattern. */
+static DWORD pat_len(const char *pat)
+{
+    DWORD n = 0;
+
+    for (; *pat; pat++) if (*pat != ' ') { n++; pat++; }
+    return n;
+}
+
+static BOOL match(const BYTE *p, const char *pat)
+{
+    for (; *pat; pat++)
+    {
+        if (*pat == ' ') continue;
+        if (*pat != '?' && *p != (BYTE)(hexval(pat[0]) << 4 | hexval(pat[1]))) return FALSE;
+        p++;
+        pat++;
+    }
+    return TRUE;
+}
+
+/* Is [rva, rva + len) inside one section that has all of flags? */
+static BOOL in_section(DWORD rva, DWORD len, DWORD flags)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+
+    for (unsigned int i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        if (rva >= sec[i].VirtualAddress && rva + len <= sec[i].VirtualAddress + sec[i].Misc.VirtualSize)
+            return (sec[i].Characteristics & flags) == flags;
+    return FALSE;
+}
+
+/* Looks through the code for pat or, with call_to, for "call <call_to>"
+ * followed by pat. Returns how many places match (it stops counting at 2);
+ * *rva gets the first. */
+static int find_code(const char *pat, DWORD call_to, DWORD *rva)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    DWORD len = pat_len(pat) + (call_to ? 5 : 0);
+    BYTE first = call_to ? 0xe8 : (BYTE)(hexval(pat[0]) << 4 | hexval(pat[1]));
+    int hits = 0;
+
+    for (unsigned int i = 0; i < nt->FileHeader.NumberOfSections; i++)
+    {
+        BYTE *start = base + sec[i].VirtualAddress, *p, *end;
+        SIZE_T size = sec[i].Misc.VirtualSize;
+
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) || size < len || !readable(start, size)) continue;
+        end = start + size - len + 1;
+        for (p = start; p < end && (p = memchr(p, first, end - p)); p++)
+        {
+            if (call_to)
+            {
+                LONG disp;
+                memcpy(&disp, p + 1, 4);
+                if ((DWORD)(p - base) + 5 + disp != call_to || !match(p + 5, pat)) continue;
+            }
+            else if (!match(p, pat)) continue;
+            if (!hits++) *rva = (DWORD)(p - base);
+            else return hits;
+        }
+    }
+    return hits;
+}
+
+/* Finds the movement function and the pointers it calls through. Returns
+ * NULL, or what didn't match. */
+static const char *find_move(void)
+{
+    DWORD anchor = 0;
+
+    if (find_code(MOVE_ANCHOR_CODE, 0, &anchor) != 1 || anchor < MOVE_ANCHOR) return "movement code";
+    move_start = anchor - MOVE_ANCHOR;
+    if (!in_section(move_start, MOVE_LEN, IMAGE_SCN_MEM_EXECUTE)) return "movement code";
+    for (size_t i = 0; i < sizeof(move_code) / sizeof(move_code[0]); i++)
+        if (!match(base + move_start + move_code[i].off, move_code[i].code)) return "movement code";
+    for (int i = 0; i < SLOT_COUNT; i++)
+    {
+        DWORD call = move_start + slot_calls[i].call;
+        LONG disp;
+
+        if (base[call] != 0xff || base[call + 1] != 0x15) return slot_calls[i].name;
+        memcpy(&disp, base + call + 2, 4);
+        slot_rva[i] = call + 6 + disp;
+        if (slot_rva[i] != slot_rva[0] + slot_calls[i].slot ||
+            !in_section(slot_rva[i], sizeof(void *), IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE))
+            return slot_calls[i].name;
+    }
+    return NULL;
+}
+
+/* For the diagnostics: the movement function's "mov ecx,<login class>" is
+ * followed by a call of GA_HELPER. */
+static void find_ga_base(void)
+{
+    DWORD call = move_start + 0x15e, helper;
+    LONG disp;
+
+    memcpy(&disp, base + call + 1, 4);
+    helper = call + 5 + disp;
+    if (!in_section(helper, pat_len(GA_HELPER), IMAGE_SCN_MEM_EXECUTE) || !match(base + helper, GA_HELPER)) return;
+    memcpy(&disp, base + helper + 15, 4);
+    ga_base_ptr = helper + 19 + disp;
+}
+
 /* Skips Reborn's "login+0x89" check (see the top of this file) in the two
- * places WASD needs:
+ * places WASD needs (addresses in build .301):
  *
  * 1. Moving, in the movement function:
  *      +0x76799  mov ecx,0x663f1e0            ; the "login" class
- *      +0x767c8  cmp byte ptr [rax+0x89],bl   ; bl = 0
+ *      +0x767c8  cmp byte ptr [rax+0x89],bl   ; bl = 0 (MOVE_ANCHOR_CODE)
  *      +0x767ce  je  +0x76ea7                 ; leave
  *    The cmp becomes "test rsp,rsp; nop", so the je is never taken.
  *
- * 2. Stopping. When the keys are released, +0x74eb0 sends a walk to the spot
- *    the avatar stands on, but only if +0x75ce0 says the flag is set:
- *      +0x74efa  call +0x75ce0                ; mov ecx,0x663f1e0 ... [rax+0x89]
- *      +0x74eff  test al,al
- *      +0x74f01  je  +0x74f93                 ; don't stop
+ * 2. Stopping. When the keys are released, +0x74bb0 (STOP_HEAD) sends a walk
+ *    to the spot the avatar stands on, but only if +0x75ce0 (FLAG_FN) says the
+ *    flag is set:
+ *      +0x74bfa  call +0x75ce0                ; mov ecx,0x663f1e0 ... [rax+0x89]
+ *      +0x74bff  test al,al                   ; (STOP_AFTER)
+ *      +0x74c01  je  +0x74c93                 ; don't stop
  *    The call becomes "mov al,1; nop". Without this the avatar keeps walking
  *    after the keys are released.
  *
- * Each patch swaps one aligned 8-byte block in a single atomic write that
- * also checks it still holds the original code. */
-static const struct
+ * Each patch swaps the aligned 8-byte block holding the instruction in a
+ * single atomic write that also checks it still holds the original code. */
+static struct
 {
-    DWORD rva;               /* 8-aligned block that is replaced */
+    DWORD site;              /* the instruction that is replaced */
+    DWORD rva;               /* the 8-aligned block holding it */
     BYTE orig[8], repl[8];
-    DWORD check_rva;         /* more original code that must match */
-    BYTE check[12];
-    int check_len;
-    const char *what;
-} host_patches[] =
+} host_patches[2];
+static const char *const host_what[2] = { "moving", "stopping" };
+#define HOST_PATCHES 2
+
+/* Plans host patch i: code replaces the instruction at site. FALSE if that
+   doesn't fit into one aligned 8-byte block. */
+static BOOL plan_patch(int i, DWORD site, const char *code, DWORD len)
 {
-    { 0x767c8, { 0x38, 0x98, 0x89, 0x00, 0x00, 0x00, 0x0f, 0x84 }, { 0x48, 0x85, 0xe4, 0x0f, 0x1f, 0x00, 0x0f, 0x84 },
-      0x76799, { 0xb9, 0xe0, 0xf1, 0x63, 0x06 }, 5, "moving" },
-    { 0x74ef8, { 0x00, 0x00, 0xe8, 0xe1, 0x0d, 0x00, 0x00, 0x84 }, { 0x00, 0x00, 0xb0, 0x01, 0x0f, 0x1f, 0x00, 0x84 },
-      0x75ce0, { 0x48, 0x83, 0xec, 0x28, 0xb9, 0xe0, 0xf1, 0x63, 0x06 }, 9, "stopping" },
-};
-#define HOST_PATCHES (sizeof(host_patches) / sizeof(host_patches[0]))
+    DWORD block = site & ~7u;
+
+    if (site - block + len > 8 || !in_section(block, 8, IMAGE_SCN_MEM_EXECUTE)) return FALSE;
+    host_patches[i].site = site;
+    host_patches[i].rva = block;
+    memcpy(host_patches[i].orig, base + block, 8);
+    memcpy(host_patches[i].repl, base + block, 8);
+    memcpy(host_patches[i].repl + (site - block), code, len);
+    return TRUE;
+}
+
+/* Finds both places (after find_move). Returns NULL, or which one is missing. */
+static const char *find_host_checks(void)
+{
+    DWORD flag_fn = 0, call = 0, head = pat_len(STOP_HEAD);
+
+    if (!plan_patch(0, move_start + MOVE_ANCHOR, "\x48\x85\xe4\x0f\x1f\x00", 6)) return host_what[0];
+    if (find_code(FLAG_FN, 0, &flag_fn) != 1 || find_code(STOP_AFTER, flag_fn, &call) != 1 || call < head ||
+        !in_section(call - head, head, IMAGE_SCN_MEM_EXECUTE) || !match(base + call - head, STOP_HEAD) ||
+        !plan_patch(1, call, "\xb0\x01\x0f\x1f\x00", 5))
+        return host_what[1];
+    return NULL;
+}
 
 static void skip_host_check(void)
 {
     char env[8];
+    const char *missing;
     int done = 0;
 
     if (GetEnvironmentVariableA("REBORN_WASD_HOSTFIX", env, sizeof(env)) && env[0] == '0')
@@ -339,17 +518,10 @@ static void skip_host_check(void)
         return;
     }
     /* Patch all or nothing: moving without stopping is worse than not moving. */
-    for (int i = 0; i < HOST_PATCHES; i++)
+    if ((missing = find_host_checks()))
     {
-        if (memcmp(base + host_patches[i].rva, host_patches[i].orig, 8) ||
-            memcmp(base + host_patches[i].check_rva, host_patches[i].check, host_patches[i].check_len) ||
-            (i == 0 && memcmp(base + 0x767ce, "\x0f\x84\xd3\x06\x00\x00", 6)) ||
-            (i == 1 && memcmp(base + 0x74eff, "\x84\xc0\x0f\x84\x8c\x00\x00\x00", 8)))
-        {
-            log_msg("wasd: runtime build differs (host check, %s), WASD stays off in rooms you host",
-                    host_patches[i].what);
-            return;
-        }
+        log_msg("wasd: runtime build differs (host check, %s), WASD stays off in rooms you host", missing);
+        return;
     }
     for (int i = 0; i < HOST_PATCHES; i++)
     {
@@ -360,7 +532,7 @@ static void skip_host_check(void)
         memcpy(&repl, host_patches[i].repl, 8);
         if (!VirtualProtect(code, 8, PAGE_EXECUTE_READWRITE, &old))
         {
-            log_msg("wasd: can't unprotect the host check (%s, error %lu)", host_patches[i].what, GetLastError());
+            log_msg("wasd: can't unprotect the host check (%s, error %lu)", host_what[i], GetLastError());
             continue;
         }
         if (InterlockedCompareExchange64(code, repl, want) == want) done++;
@@ -369,21 +541,11 @@ static void skip_host_check(void)
     }
     host_check_skipped = done > 0;
     if (done == HOST_PATCHES)
-        log_msg("wasd: host check skipped (moving at Match3D.Native.dll+0x767c8, stopping at +0x74efa), "
-                "WASD works in rooms you host");
+        log_msg("wasd: host check skipped (moving at Match3D.Native.dll+%#lx, stopping at +%#lx), "
+                "WASD works in rooms you host",
+                (unsigned long)host_patches[0].site, (unsigned long)host_patches[1].site);
     else
         log_msg("wasd: host check skipped in %d of %d places", done, (int)HOST_PATCHES);
-}
-
-/* The call at [call] must be "call qword ptr [rip+x]" reaching [slot]. */
-static BOOL check_call(DWORD call, DWORD slot)
-{
-    BYTE *p = base + call;
-    LONG disp;
-
-    if (p[0] != 0xff || p[1] != 0x15) return FALSE;
-    memcpy(&disp, p + 2, 4);
-    return (DWORD)(call + 6 + disp) == slot;
 }
 
 /* Wraps any slot that holds a function other than our hook. */
@@ -393,7 +555,7 @@ static int wrap_slots(void)
 
     for (int i = 0; i < SLOT_COUNT; i++)
     {
-        void *volatile *slot = (void *volatile *)(base + slots[i].slot);
+        void *volatile *slot = (void *volatile *)(base + slot_rva[i]);
         void *cur = *slot;
 
         if (!cur || cur == hooks[i]) continue;
@@ -423,7 +585,7 @@ static DWORD WINAPI wasd_thread(void *arg)
     for (int i = 0; i < 600; i++)
     {
         BOOL ready = TRUE;
-        for (int j = 0; j < SLOT_COUNT; j++) if (!*(void *volatile *)(base + slots[j].slot)) ready = FALSE;
+        for (int j = 0; j < SLOT_COUNT; j++) if (!*(void *volatile *)(base + slot_rva[j])) ready = FALSE;
         if (ready) break;
         Sleep(100);
     }
@@ -432,8 +594,8 @@ static DWORD WINAPI wasd_thread(void *arg)
         log_msg("wasd: runtime's key functions not set, not watching");
         return 0;
     }
-    log_msg("wasd: watching the runtime's WASD movement (Unity key reads at Match3D.Native.dll+%#lx)",
-            (unsigned long)slots[SLOT_GETKEY].slot);
+    log_msg("wasd: watching the runtime's WASD movement at Match3D.Native.dll+%#lx (Unity key reads at +%#lx)",
+            (unsigned long)move_start, (unsigned long)slot_rva[SLOT_GETKEY]);
 
     for (;;)
     {
@@ -480,6 +642,7 @@ static DWORD WINAPI wasd_thread(void *arg)
 void RebornWasdInstall(HMODULE native)
 {
     HANDLE thread;
+    const char *bad;
 
     base = (BYTE *)native;
     hooks[SLOT_GETKEY] = hook_getkey;
@@ -487,14 +650,12 @@ void RebornWasdInstall(HMODULE native)
     hooks[SLOT_ES_CURRENT] = hook_es_current;
     hooks[SLOT_TMP_FOCUSED] = hook_tmp_focused;
     hooks[SLOT_UI_FOCUSED] = hook_ui_focused;
-    for (int i = 0; i < SLOT_COUNT; i++)
+    if ((bad = find_move()))
     {
-        if (!check_call(slots[i].call, slots[i].slot))
-        {
-            log_msg("wasd: runtime build differs (%s), not watching", slots[i].name);
-            return;
-        }
+        log_msg("wasd: runtime build differs (%s), not watching", bad);
+        return;
     }
+    find_ga_base();
     skip_host_check();
     if ((thread = CreateThread(NULL, 0, wasd_thread, NULL, 0, NULL))) CloseHandle(thread);
 }
