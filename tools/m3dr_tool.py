@@ -156,6 +156,14 @@ WASD_STOP_HEAD = ("40 53 48 83 ec 40 48 8b 02 48 8b da 48 8b 08 48 85 c9 0f 84 f
                   "48 89 74 24 50 48 8b 71 20 48 89 7c 24 58 48 8b 79 28 48 8b ce e8 ?? ?? ?? ?? "
                   "84 c0 0f 84 a9 00 00 00 48 8b cf e8 ?? ?? ?? ?? 84 c0 0f 84 99 00 00 00")
 WASD_STOP_AFTER = "84 c0 0f 84 8c 00 00 00"
+# Builds after .402: the stop function with WASD_FLAG_FN's code inlined (wasd.c: STOP_INLINE).
+WASD_STOP_INLINE = ("40 53 48 83 ec 40 48 8b 02 48 8b da 48 8b 08 48 85 c9 0f 84 2a 01 00 00 "
+                    "80 79 70 00 0f 84 04 01 00 00 48 89 74 24 50 48 8b 71 20 48 89 7c 24 58 "
+                    "48 8b 79 28 48 8b ce e8 ?? ?? ?? ?? 84 c0 0f 84 d8 00 00 00 48 8b cf e8 "
+                    "?? ?? ?? ?? 84 c0 0f 84 c8 00 00 00 b9 e0 f1 63 06 e8 ?? ?? ?? ?? 48 8b "
+                    "08 48 85 c9 0f 84 b2 00 00 00 f6 c1 01 0f 85 a9 00 00 00 48 8b 81 b8 00 "
+                    "00 00 48 85 c0 0f 84 99 00 00 00 80 b8 89 00 00 00 00 0f 84 8c 00 00 00")
+WASD_STOP_INLINE_SITE = 0x54  # mov ecx,<login class>: becomes a 2-byte jmp to the walk
 SCN_EXECUTE, SCN_READ, SCN_WRITE = 0x20000000, 0x40000000, 0x80000000
 # The start of a TV backend site: mov dword [reg+0x20], imm32 (c7, REX.B only
 # for r8..r15). tv_apis reads the rest the way rebornmf.c's match_site does.
@@ -605,8 +613,12 @@ def wasd_sites(pe):
     moving = fits(start + layout["host"][0], layout["host"][1])
     calls = find(WASD_STOP_AFTER, flag_fn) if flag_fn is not None else []
     head = len(WASD_STOP_HEAD.split())
-    stopping = len(calls) == 1 and calls[0] >= head and in_section(calls[0] - head, head, SCN_EXECUTE) and \
-        matches(calls[0] - head, WASD_STOP_HEAD) and fits(calls[0], 5)
+    if len(calls) == 1 and calls[0] >= head and in_section(calls[0] - head, head, SCN_EXECUTE) and \
+            matches(calls[0] - head, WASD_STOP_HEAD):
+        stopping = fits(calls[0], 5)
+    else:
+        stops = [] if calls else find(WASD_STOP_INLINE)
+        stopping = len(stops) == 1 and fits(stops[0] + WASD_STOP_INLINE_SITE, 2)
     return "", moving, stopping
 
 

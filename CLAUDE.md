@@ -214,7 +214,7 @@ use a `PATH` without `ffmpeg` in it.
 
 | If you change | Also change |
 | --- | --- |
-| The WASD code patterns at the top of `wasd.c` (`move_layouts[]`, `slot_info[]`, `FLAG_FN`, `STOP_HEAD`, `STOP_AFTER`) | `WASD_LAYOUTS`, `WASD_SLOTS`, the other `WASD_*` and `wasd_sites` in `tools/m3dr_tool.py` |
+| The WASD code patterns at the top of `wasd.c` (`move_layouts[]`, `slot_info[]`, `FLAG_FN`, `STOP_HEAD`, `STOP_AFTER`, `STOP_INLINE*`) | `WASD_LAYOUTS`, `WASD_SLOTS`, the other `WASD_*` and `wasd_sites` in `tools/m3dr_tool.py` |
 | The videoApi site in `rebornmf.c` (`match_site`, `parse_store`, `parse_xor_self`) | `TV_SITE`, `tv_site`, `tv_store` and `tv_xor_self` in `tools/m3dr_tool.py` |
 | A log message in the DLL | the parser in `log_summary` in `tools/m3dr_tool.py` |
 | The helper's replies (`/prepare` with `&live=1&grow=1` answering `LIVE <id> <path>` or `GROW <id> <seconds> <path>`, `/hold` sending `end`, `wait` during a Twitch ad break and `restart` after an ad a TV started with) | `prepare()` in `rebornmf.c`, the hold thread in `livestream.c` and `restart_live` in `d3dbridge.c` (installs update both together; the patchers stop a running helper) |

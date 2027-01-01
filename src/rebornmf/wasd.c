@@ -181,6 +181,18 @@ static const struct
                   "48 89 74 24 50 48 8b 71 20 48 89 7c 24 58 48 8b 79 28 48 8b ce e8 ?? ?? ?? ?? " \
                   "84 c0 0f 84 a9 00 00 00 48 8b cf e8 ?? ?? ?? ?? 84 c0 0f 84 99 00 00 00"
 #define STOP_AFTER "84 c0 0f 84 8c 00 00 00"
+/* Builds after .402 (checked on .408) have FLAG_FN's code inlined into the
+   stop function, which also checks one more byte first: all of STOP_INLINE up
+   to the last je of the login check. Must occur once. The login check starts
+   at STOP_INLINE_SITE (mov ecx,<login class>), the walk at STOP_INLINE_WALK. */
+#define STOP_INLINE "40 53 48 83 ec 40 48 8b 02 48 8b da 48 8b 08 48 85 c9 0f 84 2a 01 00 00 " \
+                    "80 79 70 00 0f 84 04 01 00 00 48 89 74 24 50 48 8b 71 20 48 89 7c 24 58 " \
+                    "48 8b 79 28 48 8b ce e8 ?? ?? ?? ?? 84 c0 0f 84 d8 00 00 00 48 8b cf e8 " \
+                    "?? ?? ?? ?? 84 c0 0f 84 c8 00 00 00 b9 e0 f1 63 06 e8 ?? ?? ?? ?? 48 8b " \
+                    "08 48 85 c9 0f 84 b2 00 00 00 f6 c1 01 0f 85 a9 00 00 00 48 8b 81 b8 00 " \
+                    "00 00 48 85 c0 0f 84 99 00 00 00 80 b8 89 00 00 00 00 0f 84 8c 00 00 00"
+#define STOP_INLINE_SITE 0x54
+#define STOP_INLINE_WALK 0x90
 /* The runtime's GameAssembly address helper, which the movement function calls
    right after "mov ecx,<login class>" (ga_call). Its second load
    reads the pointer to the variable holding GameAssembly's base, which only
@@ -615,6 +627,15 @@ static void find_ga_base(void)
  *      +0x74c01  je  +0x74c93                 ; don't stop
  *    The call becomes "mov al,1; nop". Without this the avatar keeps walking
  *    after the keys are released.
+ *    From a build after .402 on (STOP_INLINE; +0x23aa70 in .408) FLAG_FN's
+ *    code is part of the stop function, each of its checks jumping to the end:
+ *      +0x23aac4 mov ecx,0x663f1e0            ; (STOP_INLINE_SITE)
+ *      ...
+ *      +0x23aaf3 cmp byte ptr [rax+0x89],0
+ *      +0x23aafa je  +0x23ab8c                ; don't stop
+ *      +0x23ab00 ...                          ; the walk (STOP_INLINE_WALK)
+ *    The mov becomes "jmp +0x23ab00" (eb 3a), which skips the whole check
+ *    as "mov al,1" did.
  *
  * Each patch swaps the aligned 8-byte block holding the instruction in a
  * single atomic write that also checks it still holds the original code. */
@@ -645,14 +666,20 @@ static BOOL plan_patch(int i, DWORD site, const char *code, DWORD len)
 /* Finds both places (after find_move). Returns NULL, or which one is missing. */
 static const char *find_host_checks(void)
 {
-    DWORD call = 0, head = pat_len(STOP_HEAD);
+    static const char jump_to_walk[] = { (char)0xeb, STOP_INLINE_WALK - STOP_INLINE_SITE - 2 };
+    DWORD call = 0, stop = 0, head = pat_len(STOP_HEAD);
+    int calls;
 
     if (!plan_patch(0, move_start + layout->host_site, layout->host_code, layout->host_len)) return host_what[0];
-    if (!flag_fn || find_code(STOP_AFTER, flag_fn, &call) != 1 || call < head ||
-        !in_section(call - head, head, IMAGE_SCN_MEM_EXECUTE) || !match(base + call - head, STOP_HEAD) ||
-        !plan_patch(1, call, "\xb0\x01\x0f\x1f\x00", 5))
-        return host_what[1];
-    return NULL;
+    calls = flag_fn ? find_code(STOP_AFTER, flag_fn, &call) : 0;
+    if (calls == 1 && call >= head && in_section(call - head, head, IMAGE_SCN_MEM_EXECUTE) &&
+        match(base + call - head, STOP_HEAD))
+        return plan_patch(1, call, "\xb0\x01\x0f\x1f\x00", 5) ? NULL : host_what[1];
+    /* the stop function with FLAG_FN's code inlined */
+    if (!calls && find_code(STOP_INLINE, 0, &stop) == 1 &&
+        plan_patch(1, stop + STOP_INLINE_SITE, jump_to_walk, sizeof(jump_to_walk)))
+        return NULL;
+    return host_what[1];
 }
 
 static void skip_host_check(void)
