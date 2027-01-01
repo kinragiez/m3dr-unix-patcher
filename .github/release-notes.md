@@ -22,12 +22,13 @@ added to the Mac, and nothing changes before you click **Set up**. Later, the ap
 
 ## What's new
 
-- **WASD works again after the latest game updates.** Game builds 392, 393 and 394 changed the
-  game's movement code a little, so the patch didn't recognise it and switched its WASD fix off:
-  you couldn't walk with WASD in a room you host, and Ctrl or Alt could get stuck. The patch now
-  knows the new code and recognises the older builds as before.
-- Includes everything from 1.4.1 (Reborn Social inside the game on a Mac).
-- Tested with game build 394.
+- **WASD works again in rooms you host.** A game update at the end of December changed the code
+  that stops your avatar when you let go of the keys, so the patch didn't recognise it and
+  switched its fix for rooms you host off: WASD didn't move you there. The patch now knows the new
+  code and recognises the older builds as before.
+- Includes everything from 1.4.2 (WASD on game builds 392 and later) and 1.4.1 (Reborn Social
+  inside the game on a Mac).
+- Tested with game build 408.
 
 See the [README](https://github.com/kinragiez/m3dr-unix-patcher#readme) for details.
 

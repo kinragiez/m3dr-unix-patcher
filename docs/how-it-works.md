@@ -315,7 +315,7 @@ bigger stack frame and longer jumps (the function grew after the login check), s
 of its own too (since patch 1.4.2). In builds after `.402` (checked on `.408`) the stop function
 contains the login-flag function's code instead of calling it, so the DLL turns the first
 instruction of that copy into a short jump past it, to the code that stops the avatar (since patch
-1.4.3, which isn't released yet).
+1.4.3).
 `m3dr-patcher check` searches with the same patterns (`WASD_*` in `tools/m3dr_tool.py`).
 
 ## 6. Wine holds a private copy of every big DLL
